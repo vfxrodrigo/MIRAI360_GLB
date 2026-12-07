@@ -21,6 +21,10 @@ import './style.css';
 interface MiraiMetadata {
   bboxMin?: [number, number, number];
   bboxMax?: [number, number, number];
+  materialPresets?: {
+    glass?: string[];
+    chrome?: string[];
+  };
   lights?: Array<{
     name: string;
     pos: [number, number, number];
@@ -172,7 +176,60 @@ async function initWebGPUViewer() {
     sceneStatsEl.innerHTML = `Malhas: <strong>${meshes}</strong> · Triângulos: <strong>${Math.round(tris).toLocaleString('pt-BR')}</strong>`;
   }
 
+  function applyNativeMaterialPresets(root: THREE.Object3D, presets?: MiraiMetadata['materialPresets']) {
+    const glassSet = new Set((presets?.glass ?? []).map((n) => n.toLowerCase()));
+    const chromeSet = new Set((presets?.chrome ?? []).map((n) => n.toLowerCase()));
+
+    const nativeGlass = new THREE.MeshPhysicalMaterial({
+      name: 'Mirai_Native_Glass',
+      color: 0xeef8ff,
+      roughness: 0.04,
+      metalness: 0.0,
+      transmission: 0.92,
+      transparent: true,
+      opacity: 0.28,
+      ior: 1.52,
+      thickness: 0.15,
+      envMapIntensity: 1.6,
+      depthWrite: false,
+    });
+
+    const nativeChrome = new THREE.MeshPhysicalMaterial({
+      name: 'Mirai_Native_Chrome',
+      color: 0xffffff,
+      roughness: 0.06,
+      metalness: 1.0,
+      envMapIntensity: 2.2,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+    });
+
+    root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      const replaceMat = (m: THREE.Material): THREE.Material => {
+        const low = (m.name || '').toLowerCase();
+        if (glassSet.has(low) || low.includes('vidro') || low.includes('glass')) {
+          return nativeGlass;
+        }
+        if (chromeSet.has(low) || low.includes('crom') || low.includes('chrom') || low.includes('inox')) {
+          return nativeChrome;
+        }
+        return m;
+      };
+
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map(replaceMat);
+      } else if (mesh.material) {
+        mesh.material = replaceMat(mesh.material);
+      }
+    });
+  }
+
   function applyMetadata(meta: MiraiMetadata) {
+    if (currentRoot && meta.materialPresets) {
+      applyNativeMaterialPresets(currentRoot, meta.materialPresets);
+    }
     while (metadataLightsGroup.children.length > 0) {
       metadataLightsGroup.remove(metadataLightsGroup.children[0]);
     }
@@ -219,6 +276,7 @@ async function initWebGPUViewer() {
             }
           });
           setRoot(gltf.scene, glb.name);
+          applyNativeMaterialPresets(gltf.scene);
           if (json) json.text().then((t) => applyMetadata(JSON.parse(t) as MiraiMetadata));
           loadingOverlay.hidden = true;
         },

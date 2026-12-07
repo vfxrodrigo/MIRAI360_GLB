@@ -90,6 +90,8 @@ RECURSOS CONSOLIDADOS v2.0.0:
         local matConvertedKeys = #()
         local matConvertedVals = #()
         local emissiveMatAliases = #()
+        local glassMatAliases = #()
+        local chromeMatAliases = #()
         local tempNodesToDelete = #()
 
         -- ====================================================================
@@ -408,6 +410,7 @@ RECURSOS CONSOLIDADOS v2.0.0:
             (
                 isMetal = true
                 gMat.metalness = 1.0
+                appendIfUnique chromeMatAliases aliasName
                 if isCoronaLegacy and isProperty origMat #colorReflect and origMat.colorReflect != undefined then
                     gMat.baseColor = origMat.colorReflect
                 else if (gMat.baseColor.r + gMat.baseColor.g + gMat.baseColor.b) < 90 do
@@ -501,6 +504,7 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 local isGlassByName = (findString mNameLow "vidro" != undefined) or (findString mNameLow "glass" != undefined)
                 if refrLevel > 0.25 or isGlassByName do
                 (
+                    appendIfUnique glassMatAliases aliasName
                     if isProperty gMat #enableTransmission do gMat.enableTransmission = on
                     if isProperty gMat #transmission do gMat.transmission = if refrLevel > 0.25 then (amin 0.95 refrLevel) else 0.92
                     if isProperty gMat #alphaMode do gMat.alphaMode = 3 -- Blend (garante transparência no WebGPU MRT)
@@ -648,7 +652,19 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 format "    \"%\"" emissiveMatAliases[i] to:f
             )
 
-            format "\n  ],\n  \"cameras\": [\n" to:f
+            format "\n  ],\n  \"materialPresets\": {\n    \"glass\": [" to:f
+            for i = 1 to glassMatAliases.count do
+            (
+                if i > 1 do format ", " to:f
+                format "\"%\"" glassMatAliases[i] to:f
+            )
+            format "],\n    \"chrome\": [" to:f
+            for i = 1 to chromeMatAliases.count do
+            (
+                if i > 1 do format ", " to:f
+                format "\"%\"" chromeMatAliases[i] to:f
+            )
+            format "]\n  },\n  \"cameras\": [\n" to:f
             local camCount = 0
             for n in targetNodes where (superClassOf n == camera) do
             (
@@ -721,6 +737,8 @@ RECURSOS CONSOLIDADOS v2.0.0:
             matConvertedKeys = #()
             matConvertedVals = #()
             emissiveMatAliases = #()
+            glassMatAliases = #()
+            chromeMatAliases = #()
 
             local exportDir = getFilenamePath exportPath
             local baseName = getFilenameFile exportPath

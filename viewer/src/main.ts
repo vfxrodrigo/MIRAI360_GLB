@@ -54,6 +54,7 @@ class MiraiGLBViewer {
   private bloomComposer: EffectComposer;
   private finalComposer: EffectComposer;
   private bloomPass: UnrealBloomPass;
+  private mixPass: ShaderPass;
   private bloomLayer = new THREE.Layers();
   private darkMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 });
   private savedMaterials = new Map<string, THREE.Material | THREE.Material[]>();
@@ -134,12 +135,12 @@ class MiraiGLBViewer {
     this.camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 1000);
     this.camera.position.set(4.5, 2.2, 5.5);
 
-    // Selective Bloom Pipeline (apenas objetos na BLOOM_LAYER recebem bloom)
+    // Selective Bloom Pipeline (apenas objetos na BLOOM_LAYER recebem bloom + streaks)
     const renderScene = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.55, // strength
-      0.45, // radius
+      0.45, // strength (intensidade)
+      0.45, // radius (tamanho)
       0.15  // threshold baixo porque apenas as luzes são renderizadas neste pass
     );
 
@@ -148,11 +149,15 @@ class MiraiGLBViewer {
     this.bloomComposer.addPass(renderScene);
     this.bloomComposer.addPass(this.bloomPass);
 
-    const mixPass = new ShaderPass(
+    this.mixPass = new ShaderPass(
       new THREE.ShaderMaterial({
         uniforms: {
           baseTexture: { value: null },
           bloomTexture: { value: this.bloomComposer.renderTarget2.texture },
+          uStreakCount: { value: 6.0 },
+          uStreakLength: { value: 0.45 },
+          uStreakStrength: { value: 0.45 },
+          uAspect: { value: window.innerWidth / window.innerHeight },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -164,20 +169,47 @@ class MiraiGLBViewer {
         fragmentShader: `
           uniform sampler2D baseTexture;
           uniform sampler2D bloomTexture;
+          uniform float uStreakCount;
+          uniform float uStreakLength;
+          uniform float uStreakStrength;
+          uniform float uAspect;
           varying vec2 vUv;
+
           void main() {
-            gl_FragColor = texture2D(baseTexture, vUv) + texture2D(bloomTexture, vUv);
+            vec4 baseCol = texture2D(baseTexture, vUv);
+            vec4 bloomCol = texture2D(bloomTexture, vUv);
+            vec3 streakSum = vec3(0.0);
+
+            int rays = int(uStreakCount + 0.5);
+            if (rays >= 2 && uStreakStrength > 0.001) {
+              int halfRays = rays / 2;
+              float stepLen = 0.012 * (0.4 + uStreakLength);
+              for (int r = 0; r < 6; r++) {
+                if (r >= halfRays) break;
+                float angle = (3.14159265 * float(r)) / float(halfRays);
+                vec2 dir = vec2(cos(angle) / uAspect, sin(angle));
+                for (int s = 1; s <= 5; s++) {
+                  float dist = float(s) * stepLen;
+                  float w = (1.0 - float(s) / 6.0) * 0.18;
+                  streakSum += texture2D(bloomTexture, vUv + dir * dist).rgb * w;
+                  streakSum += texture2D(bloomTexture, vUv - dir * dist).rgb * w;
+                }
+              }
+              streakSum *= uStreakStrength;
+            }
+
+            gl_FragColor = vec4(baseCol.rgb + bloomCol.rgb + streakSum, baseCol.a);
           }
         `,
         defines: {},
       }),
       'baseTexture'
     );
-    mixPass.needsSwap = true;
+    this.mixPass.needsSwap = true;
 
     this.finalComposer = new EffectComposer(this.renderer);
     this.finalComposer.addPass(renderScene);
-    this.finalComposer.addPass(mixPass);
+    this.finalComposer.addPass(this.mixPass);
     this.finalComposer.addPass(new OutputPass());
 
     // Studio Light Rig + Ground Shadow Catcher
@@ -620,6 +652,7 @@ class MiraiGLBViewer {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       this.bloomComposer.setSize(window.innerWidth, window.innerHeight);
       this.finalComposer.setSize(window.innerWidth, window.innerHeight);
+      this.mixPass.material.uniforms.uAspect.value = window.innerWidth / window.innerHeight;
     });
 
     window.addEventListener('keydown', (e) => {
@@ -767,7 +800,25 @@ class MiraiGLBViewer {
     bloomSlider.addEventListener('input', () => {
       const v = parseFloat(bloomSlider.value);
       this.bloomPass.strength = v;
+      this.mixPass.material.uniforms.uStreakStrength.value = v;
       bloomVal.textContent = v.toFixed(2);
+    });
+
+    const radiusSlider = document.getElementById('ctrl-bloom-radius') as HTMLInputElement;
+    const radiusVal = document.getElementById('val-bloom-radius')!;
+    radiusSlider.addEventListener('input', () => {
+      const v = parseFloat(radiusSlider.value);
+      this.bloomPass.radius = v;
+      this.mixPass.material.uniforms.uStreakLength.value = v;
+      radiusVal.textContent = v.toFixed(2);
+    });
+
+    const streakSlider = document.getElementById('ctrl-streak-count') as HTMLInputElement;
+    const streakVal = document.getElementById('val-streak-count')!;
+    streakSlider.addEventListener('input', () => {
+      const v = parseInt(streakSlider.value, 10);
+      this.mixPass.material.uniforms.uStreakCount.value = v;
+      streakVal.textContent = String(v);
     });
 
     const sunSlider = document.getElementById('ctrl-sun') as HTMLInputElement;

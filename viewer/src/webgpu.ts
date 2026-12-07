@@ -184,10 +184,10 @@ async function initWebGPUViewer() {
   const scenePassNormal = scenePass.getTextureNode('normal');
   const scenePassEmissive = scenePass.getTextureNode('emissive');
 
-  // 1. GTAO dedicado em alta qualidade + Denoiser espacial forte (elimina flicker do AO ao girar!)
+  // 1. GTAO dedicado em alta qualidade + Denoiser espacial forte (3 níveis de raio: 5-10cm, 10-20cm, 20-30cm)
   const gtaoPass = gtao(scenePassDepth, scenePassNormal, camera);
   gtaoPass.samples.value = 16;
-  gtaoPass.radius.value = 0.45;
+  gtaoPass.radius.value = 0.18; // Nível 2 padrão (10-20 cm)
   gtaoPass.scale.value = 1.0;
 
   const denoisedAO = denoise(gtaoPass.getTextureNode(), scenePassDepth, scenePassNormal, camera);
@@ -209,7 +209,9 @@ async function initWebGPUViewer() {
   const aoIntensity = uniform(1.4);
 
   const gi = denoisedGI.rgb.mul(giIntensity);
-  const aoFactor = denoisedAOVec.r.pow(aoIntensity);
+  // Restrição: objetos transparentes/vidro (alpha < 0.95) não recebem escurecimento de AO
+  const rawAO = denoisedAOVec.r.pow(aoIntensity);
+  const aoFactor = scenePassColor.a.lessThan(0.95).select(1.0, rawAO);
 
   const composite = vec4(
     scenePassColor.rgb.mul(aoFactor).add(scenePassDiffuse.rgb.mul(gi)),
@@ -330,6 +332,30 @@ async function initWebGPUViewer() {
         if (isChrome) {
           chromeCount++;
           return nativeChrome;
+        }
+
+        // Carpetes, tapetes e tecidos foscos: zera specularIntensity para eliminar 100% dos reflexos de luzes!
+        const isMatteFabric =
+          low.includes('carpet') ||
+          low.includes('tapete') ||
+          low.includes('tecido') ||
+          low.includes('fabric') ||
+          (typeof phys.roughness === 'number' && phys.roughness >= 0.88 && (phys.metalness ?? 0) < 0.1);
+
+        if (isMatteFabric && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const std = m as THREE.MeshStandardMaterial;
+          const mattePhys = new THREE.MeshPhysicalMaterial({
+            name: std.name,
+            color: std.color.clone(),
+            map: std.map,
+            normalMap: std.normalMap,
+            normalScale: std.normalScale.clone(),
+            roughness: 1.0,
+            metalness: 0.0,
+            specularIntensity: 0.0, // Elimina 100% do brilho especular das luzes no carpete!
+            envMapIntensity: 0.15,
+          });
+          return mattePhys;
         }
         return m;
       };
@@ -639,6 +665,10 @@ async function initWebGPUViewer() {
   };
   bindRange('ctrl-gi', 'val-gi', (v) => (giIntensity.value = v));
   bindRange('ctrl-ao', 'val-ao', (v) => (aoIntensity.value = v));
+  const aoLevelSelect = document.getElementById('ctrl-ao-level') as HTMLSelectElement;
+  aoLevelSelect.addEventListener('change', () => {
+    gtaoPass.radius.value = parseFloat(aoLevelSelect.value);
+  });
   bindRange('ctrl-exposure', 'val-exposure', (v) => (renderer.toneMappingExposure = v));
   bindRange('ctrl-env', 'val-env', (v) => (scene.environmentIntensity = v));
   bindRange('ctrl-sun', 'val-sun', (v) => (sunLight.intensity = v));

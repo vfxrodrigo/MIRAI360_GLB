@@ -350,6 +350,12 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 return newMulti
             )
 
+            -- Desembrulha materiais compostos (CoronaLayeredMtl, VRayBlendMtl, Blend, Shell_Material)
+            if isProperty origMat #baseMtl and origMat.baseMtl != undefined do
+                return (ConvertMaterialToGLTF origMat.baseMtl texDir engine:engine reuseCache:reuseCache allowBake:allowBake allowGlass:allowGlass allowLightMtl:allowLightMtl)
+            if isProperty origMat #map1 and classOf origMat == Blend and origMat.map1 != undefined do
+                return (ConvertMaterialToGLTF origMat.map1 texDir engine:engine reuseCache:reuseCache allowBake:allowBake allowGlass:allowGlass allowLightMtl:allowLightMtl)
+
             local aliasName = GetStableMaterialAlias origMat
             local clsName = toLower ((classOf origMat) as string)
             local gMat = glTFMaterial name:aliasName

@@ -180,18 +180,18 @@ async function initWebGPUViewer() {
     const glassSet = new Set((presets?.glass ?? []).map((n) => n.toLowerCase()));
     const chromeSet = new Set((presets?.chrome ?? []).map((n) => n.toLowerCase()));
 
-    // Em WebGPU MRT, transmission > 0 sem backdrop pass fica opaco; usar transparent + opacity + clearcoat garante vidro real!
+    // Vidro CRISTAL (sem véu branco leitoso): difuso escuro + opacidade baixa + clearcoat/reflexo forte
     const nativeGlass = new THREE.MeshPhysicalMaterial({
       name: 'Mirai_Native_Glass',
-      color: 0xdff4ff,
-      roughness: 0.04,
-      metalness: 0.1,
+      color: 0x0a141c,
+      roughness: 0.02,
+      metalness: 0.08,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.14,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
+      clearcoatRoughness: 0.01,
       reflectivity: 1.0,
-      envMapIntensity: 2.2,
+      envMapIntensity: 3.0,
       side: THREE.DoubleSide,
       depthWrite: false,
     });

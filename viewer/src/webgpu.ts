@@ -180,39 +180,61 @@ async function initWebGPUViewer() {
     const glassSet = new Set((presets?.glass ?? []).map((n) => n.toLowerCase()));
     const chromeSet = new Set((presets?.chrome ?? []).map((n) => n.toLowerCase()));
 
+    // Em WebGPU MRT, transmission > 0 sem backdrop pass fica opaco; usar transparent + opacity + clearcoat garante vidro real!
     const nativeGlass = new THREE.MeshPhysicalMaterial({
       name: 'Mirai_Native_Glass',
-      color: 0xeef8ff,
+      color: 0xdff4ff,
       roughness: 0.04,
-      metalness: 0.0,
-      transmission: 0.92,
+      metalness: 0.1,
       transparent: true,
-      opacity: 0.28,
-      ior: 1.52,
-      thickness: 0.15,
-      envMapIntensity: 1.6,
+      opacity: 0.24,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      reflectivity: 1.0,
+      envMapIntensity: 2.2,
+      side: THREE.DoubleSide,
       depthWrite: false,
     });
 
     const nativeChrome = new THREE.MeshPhysicalMaterial({
       name: 'Mirai_Native_Chrome',
-      color: 0xffffff,
-      roughness: 0.06,
+      color: 0xf2f5f8,
+      roughness: 0.05,
       metalness: 1.0,
-      envMapIntensity: 2.2,
+      envMapIntensity: 2.6,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      clearcoatRoughness: 0.03,
     });
+
+    let glassCount = 0;
+    let chromeCount = 0;
 
     root.traverse((obj) => {
       if (!(obj as THREE.Mesh).isMesh) return;
       const mesh = obj as THREE.Mesh;
       const replaceMat = (m: THREE.Material): THREE.Material => {
         const low = (m.name || '').toLowerCase();
-        if (glassSet.has(low) || low.includes('vidro') || low.includes('glass')) {
+        const phys = m as THREE.MeshPhysicalMaterial;
+        const isGlass =
+          glassSet.has(low) ||
+          low.includes('vidro') ||
+          low.includes('glass') ||
+          (typeof phys.transmission === 'number' && phys.transmission > 0.2);
+
+        if (isGlass) {
+          glassCount++;
           return nativeGlass;
         }
-        if (chromeSet.has(low) || low.includes('crom') || low.includes('chrom') || low.includes('inox')) {
+
+        const isChrome =
+          chromeSet.has(low) ||
+          low.includes('crom') ||
+          low.includes('chrom') ||
+          low.includes('inox') ||
+          (typeof phys.metalness === 'number' && phys.metalness >= 0.85 && typeof phys.roughness === 'number' && phys.roughness <= 0.35);
+
+        if (isChrome) {
+          chromeCount++;
           return nativeChrome;
         }
         return m;
@@ -224,6 +246,8 @@ async function initWebGPUViewer() {
         mesh.material = replaceMat(mesh.material);
       }
     });
+
+    console.log(`[Mirai360 WebGPU] Materiais nativos aplicados -> Vidro: ${glassCount}, Cromado: ${chromeCount}`);
   }
 
   function applyMetadata(meta: MiraiMetadata) {

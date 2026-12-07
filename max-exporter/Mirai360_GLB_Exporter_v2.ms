@@ -456,21 +456,40 @@ RECURSOS CONSOLIDADOS v2.0.0:
         -- ====================================================================
         -- METADADOS JSON (LUZES KELVIN->RGB & CÂMERAS LIVRES/COM ALVO)
         -- ====================================================================
-        fn ExportMetadataJson jsonPath targetNodes =
+        fn ExportMetadataJson jsonPath targetNodes geoNodes =
         (
             local f = createFile jsonPath
             if f == undefined then return false
 
-            -- Conversão exata das unidades do sistema do 3ds Max para metros (padrão glTF)
-            local toMeters = 1.0
-            try (toMeters = 1.0 / (units.decodeValue "1m")) catch (toMeters = 0.01)
+            -- Calcula bounding box exata da geometria no mesmo espaço das luzes (para alinhamento 100% preciso no Viewer)
+            local bMin = [1e9, 1e9, 1e9]
+            local bMax = [-1e9, -1e9, -1e9]
+            local hasBBox = false
+            for g in geoNodes where (isValidNode g) do
+            (
+                try
+                (
+                    if g.min.x < bMin.x do bMin.x = g.min.x
+                    if g.min.y < bMin.y do bMin.y = g.min.y
+                    if g.min.z < bMin.z do bMin.z = g.min.z
+                    if g.max.x > bMax.x do bMax.x = g.max.x
+                    if g.max.y > bMax.y do bMax.y = g.max.y
+                    if g.max.z > bMax.z do bMax.z = g.max.z
+                    hasBBox = true
+                )
+                catch ()
+            )
 
-            format "{\n  \"generator\": \"Mirai360_GLB_Exporter_v2\",\n  \"units\": \"meters\",\n  \"lights\": [\n" to:f
+            format "{\n  \"generator\": \"Mirai360_GLB_Exporter_v2\",\n" to:f
+            if hasBBox do
+                format "  \"bboxMin\": [%, %, %],\n  \"bboxMax\": [%, %, %],\n" bMin.x bMin.y bMin.z bMax.x bMax.y bMax.z to:f
+
+            format "  \"lights\": [\n" to:f
             local lightCount = 0
             for n in targetNodes where (superClassOf n == light) do
             (
                 local h = SafeGetHandle n
-                local pos = n.transform.pos * toMeters
+                local pos = n.transform.pos
                 local c = color 255 255 255
                 if isProperty n #colorMode and n.colorMode == 1 and isProperty n #blackbodyTemp then
                     c = KelvinToRGB n.blackbodyTemp
@@ -488,9 +507,9 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 if isProperty n #visibleDirectly then isVisible = (n.visibleDirectly == true)
                 else if isProperty n #invisible then isVisible = (n.invisible == false)
 
-                local lSize = 0.15
-                if isProperty n #width and isProperty n #height then lSize = amax 0.04 (((n.width + n.height) * 0.5) * toMeters)
-                else if isProperty n #radius then lSize = amax 0.04 (n.radius * toMeters)
+                local lSize = 15.0
+                if isProperty n #width and isProperty n #height then lSize = amax 1.0 ((n.width + n.height) * 0.5)
+                else if isProperty n #radius then lSize = amax 1.0 n.radius
 
                 if lightCount > 0 do format ",\n" to:f
                 format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %, \"size\": %, \"visible\": %, \"bloom\": %}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten lSize isVisible isVisible to:f
@@ -509,10 +528,10 @@ RECURSOS CONSOLIDADOS v2.0.0:
             for n in targetNodes where (superClassOf n == camera) do
             (
                 local h = SafeGetHandle n
-                local pos = n.transform.pos * toMeters
+                local pos = n.transform.pos
                 local fovVal = if isProperty n #fov then n.fov else 55.0
                 local hasTarget = (n.target != undefined)
-                local tPos = if hasTarget then (n.target.transform.pos * toMeters) else (pos + (-n.transform.row3 * 3.0))
+                local tPos = if hasTarget then n.target.transform.pos else (pos + (-n.transform.row3 * 300.0))
 
                 if camCount > 0 do format ",\n" to:f
                 format "    {\"handle\": %, \"name\": \"%\", \"pos\": [%, %, %], \"target\": [%, %, %], \"fov\": %, \"freeCamera\": %}" h (SanitizeName n.name) pos.x pos.y pos.z tPos.x tPos.y tPos.z fovVal (not hasTarget) to:f
@@ -638,11 +657,11 @@ RECURSOS CONSOLIDADOS v2.0.0:
                     c.material = ConvertMaterialToGLTF c.material texDir engine:eng reuseCache:chk_reuse_textures.checked allowBake:chk_auto_bake.checked allowGlass:chk_glass.checked allowLightMtl:chk_light_mtl.checked
                 )
 
-                -- Metadados JSON (Luzes + Câmeras)
+                -- Metadados JSON (Luzes + Câmeras + Bounding Box)
                 if chk_export_metadata.checked do
                 (
                     LogStatus "Exportando metadados de luzes e câmeras (.json)..." val:80
-                    ExportMetadataJson (exportDir + baseName + "_metadata.json") sourceNodes
+                    ExportMetadataJson (exportDir + baseName + "_metadata.json") sourceNodes clones
                 )
 
                 -- Exportação GLB nativa

@@ -19,6 +19,7 @@
       <button id="btn-open-file" class="tool-btn">Abrir GLB + JSON</button>
       <button id="btn-reset-view" class="tool-btn">Enquadrar</button>
       <button id="btn-toggle-settings" class="tool-btn active">Ajustes GI</button>
+      <button id="btn-toggle-lights" class="tool-btn">Luzes</button>
       <button id="btn-fullscreen" class="tool-btn">Tela Cheia</button>
       <input id="file-input" type="file" accept=".glb,.gltf,.json" multiple hidden />
     </nav>
@@ -52,11 +53,27 @@
       </label>
 
       <label class="control-row">
-        <span>Bloom <strong id="val-bloom">0.25</strong></span>
-        <input id="ctrl-bloom" type="range" min="0" max="1.5" step="0.02" value="0.25" />
+        <span>Bloom (Luzes/Emissivos) <strong id="val-bloom">0.45</strong></span>
+        <input id="ctrl-bloom" type="range" min="0" max="2.0" step="0.05" value="0.45" />
+      </label>
+
+      <label class="control-row">
+        <span>Glare Streaks (Raios) <strong id="val-streaks">4</strong></span>
+        <input id="ctrl-streaks" type="range" min="0" max="12" step="2" value="4" />
+      </label>
+
+      <label class="control-row">
+        <span>Glare Tamanho <strong id="val-glare-size">1.00</strong></span>
+        <input id="ctrl-glare-size" type="range" min="0.2" max="3.0" step="0.1" value="1.0" />
       </label>
 
       <div id="scene-stats" class="scene-stats"></div>
+    </aside>
+
+    <!-- Painel de Sets de Luzes Instanciadas -->
+    <aside id="lights-panel" class="hud-panel viewpoints-panel" style="left:16px; right:auto; top:84px; max-height:70vh; width:280px;" hidden>
+      <div class="panel-header">Sets de Luzes (Instâncias)</div>
+      <div id="lights-sets-list" style="display:flex; flex-direction:column; gap:12px;"></div>
     </aside>
 
     <div id="drop-overlay" class="drop-overlay" hidden>

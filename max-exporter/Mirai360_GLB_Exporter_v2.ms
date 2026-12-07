@@ -624,10 +624,17 @@ RECURSOS CONSOLIDADOS v2.0.0:
             for n in targetNodes where (superClassOf n == light) do
             (
                 local h = SafeGetHandle n
+                local baseH = SafeGetHandle n.baseObject
+                local instGroup = "LSet_" + (baseH as string)
                 local pos = n.transform.pos
+                local dir = -n.transform.row3
+
                 local c = color 255 255 255
-                if isProperty n #colorMode and n.colorMode == 1 and isProperty n #blackbodyTemp then
+                local useKelvin = (isProperty n #colorMode and n.colorMode == 1) or (isProperty n #colorType and n.colorType == 1) or (isProperty n #color_mode and n.color_mode == 1)
+                if useKelvin and isProperty n #blackbodyTemp then
                     c = KelvinToRGB n.blackbodyTemp
+                else if useKelvin and isProperty n #temperature then
+                    c = KelvinToRGB n.temperature
                 else if isProperty n #color then
                     c = n.color
                 else if isProperty n #rgb then
@@ -637,17 +644,36 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 if isProperty n #intensity then inten = n.intensity
                 else if isProperty n #multiplier then inten = n.multiplier
 
+                -- Formato real da luz (sphere, rectangle, disc, cylinder)
+                local lShape = "disc"
+                if isProperty n #shape do
+                (
+                    case n.shape of
+                    (
+                        0: lShape = "sphere"
+                        1: lShape = "rectangle"
+                        2: lShape = "disc"
+                        3: lShape = "cylinder"
+                    )
+                )
+
+                -- Dimensões e ângulo de cone (directionality no Corona)
+                local lW = 15.0, lH = 15.0
+                if isProperty n #width and n.width != undefined do lW = amax 1.0 n.width
+                if isProperty n #height and n.height != undefined do lH = amax 1.0 n.height
+                if isProperty n #radius and n.radius != undefined do (lW = amax 1.0 (n.radius * 2.0); lH = lW)
+
+                local coneDeg = 55.0
+                if isProperty n #directionality and n.directionality != undefined do
+                    coneDeg = amax 12.0 (amin 85.0 ((1.0 - n.directionality) * 90.0))
+
                 -- Verifica se a luz é visível diretamente na câmera (Corona: visibleDirectly / V-Ray: not invisible)
                 local isVisible = true
                 if isProperty n #visibleDirectly then isVisible = (n.visibleDirectly == true)
                 else if isProperty n #invisible then isVisible = (n.invisible == false)
 
-                local lSize = 15.0
-                if isProperty n #width and isProperty n #height then lSize = amax 1.0 ((n.width + n.height) * 0.5)
-                else if isProperty n #radius then lSize = amax 1.0 n.radius
-
                 if lightCount > 0 do format ",\n" to:f
-                format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %, \"size\": %, \"visible\": %, \"bloom\": %}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten lSize isVisible isVisible to:f
+                format "    {\"handle\": %, \"instanceGroup\": \"%\", \"name\": \"%\", \"class\": \"%\", \"shape\": \"%\", \"pos\": [%, %, %], \"dir\": [%, %, %], \"width\": %, \"height\": %, \"coneAngle\": %, \"rgb\": [%, %, %], \"intensity\": %, \"visible\": %, \"bloom\": %}" h instGroup (SanitizeName n.name) ((classOf n) as string) lShape pos.x pos.y pos.z dir.x dir.y dir.z lW lH coneDeg c.r c.g c.b inten isVisible isVisible to:f
                 lightCount += 1
             )
 

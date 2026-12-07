@@ -3,6 +3,7 @@ import {
   pass,
   mrt,
   output,
+  emissive,
   normalView,
   diffuseColor,
   vec4,
@@ -19,19 +20,41 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import './style.css';
 
+interface MiraiLightMeta {
+  handle?: number;
+  instanceGroup?: string;
+  name: string;
+  shape?: string;
+  pos: [number, number, number];
+  dir?: [number, number, number];
+  width?: number;
+  height?: number;
+  coneAngle?: number;
+  rgb: [number, number, number];
+  intensity: number;
+  visible?: boolean;
+  bloom?: boolean;
+}
+
 interface MiraiMetadata {
   bboxMin?: [number, number, number];
   bboxMax?: [number, number, number];
+  emissiveMaterials?: string[];
   materialPresets?: {
     glass?: string[];
     chrome?: string[];
   };
-  lights?: Array<{
-    name: string;
-    pos: [number, number, number];
-    rgb: [number, number, number];
-    intensity: number;
-  }>;
+  lights?: MiraiLightMeta[];
+}
+
+interface LightSetControl {
+  id: string;
+  label: string;
+  lights: THREE.SpotLight[];
+  emitters: THREE.Object3D[];
+  sprites: THREE.Sprite[];
+  baseIntensity: number;
+  baseConeDeg: number;
 }
 
 async function initWebGPUViewer() {
@@ -43,6 +66,60 @@ async function initWebGPUViewer() {
   const loadingText = document.getElementById('loading-text')!;
   const settingsPanel = document.getElementById('settings-panel')!;
   const btnSettings = document.getElementById('btn-toggle-settings')!;
+  const lightsPanel = document.getElementById('lights-panel')!;
+  const lightsSetsList = document.getElementById('lights-sets-list')!;
+  const btnLights = document.getElementById('btn-toggle-lights')!;
+
+  let currentStreakCount = 4;
+  let currentGlareSize = 1.0;
+  let activeLightSets: LightSetControl[] = [];
+  let streakTexture: THREE.CanvasTexture | null = null;
+
+  function createStreakTexture(rays: number): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const cx = size / 2;
+    const cy = size / 2;
+
+    // Halo central suave
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, cx * 0.45);
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.25, 'rgba(255,255,255,0.45)');
+    grad.addColorStop(1, 'rgba(255,255,255,0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Raios ópticos estilo Corona Bloom & Glare (Streaks)
+    if (rays >= 2) {
+      const halfRays = Math.floor(rays / 2);
+      ctx.save();
+      ctx.translate(cx, cy);
+      for (let i = 0; i < halfRays; i++) {
+        ctx.save();
+        ctx.rotate((Math.PI * i) / halfRays + Math.PI / 12);
+        const rayGrad = ctx.createLinearGradient(-cx, 0, cx, 0);
+        rayGrad.addColorStop(0, 'rgba(255,255,255,0)');
+        rayGrad.addColorStop(0.42, 'rgba(255,255,255,0.22)');
+        rayGrad.addColorStop(0.5, 'rgba(255,255,255,0.85)');
+        rayGrad.addColorStop(0.58, 'rgba(255,255,255,0.22)');
+        rayGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = rayGrad;
+        ctx.fillRect(-cx, -2.2, size, 4.4);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  streakTexture = createStreakTexture(currentStreakCount);
 
   const renderer = new THREE.WebGPURenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -89,7 +166,7 @@ async function initWebGPUViewer() {
   const metadataLightsGroup = new THREE.Group();
   scene.add(metadataLightsGroup);
 
-  // TSL Post-Processing: MRT (Color + Diffuse + Normal) -> SSGI (4x16) -> Denoise -> Bloom -> FXAA (zero tremor)
+  // TSL Post-Processing: MRT (Color + Diffuse + Normal + Emissive) -> GTAO + SSGI -> Bloom CONFINADO ao canal emissive!
   const postProcessing = new THREE.PostProcessing(renderer);
   const scenePass = pass(scene, camera);
   scenePass.setMRT(
@@ -97,6 +174,7 @@ async function initWebGPUViewer() {
       output: output,
       diffuseColor: diffuseColor,
       normal: normalView,
+      emissive: emissive,
     })
   );
 
@@ -104,6 +182,7 @@ async function initWebGPUViewer() {
   const scenePassDiffuse = scenePass.getTextureNode('diffuseColor');
   const scenePassDepth = scenePass.getTextureNode('depth');
   const scenePassNormal = scenePass.getTextureNode('normal');
+  const scenePassEmissive = scenePass.getTextureNode('emissive');
 
   // 1. GTAO dedicado em alta qualidade + Denoiser espacial forte (elimina flicker do AO ao girar!)
   const gtaoPass = gtao(scenePassDepth, scenePassNormal, camera);
@@ -137,7 +216,8 @@ async function initWebGPUViewer() {
     scenePassColor.a
   );
 
-  const bloomNode = bloom(composite, 0.25, 0.4, 0.92);
+  // Bloom 100% CONFINADO ao canal emissive (apenas LightMtl e luzes visíveis — ZERO vazamento no balcão/paredes!)
+  const bloomNode = bloom(scenePassEmissive, 0.45, 0.45, 0.05);
   const withBloom = composite.add(bloomNode);
 
   // FXAA sem jitter de câmera (imagem totalmente firme e limpa)
@@ -264,6 +344,89 @@ async function initWebGPUViewer() {
     console.log(`[Mirai360 WebGPU] Materiais nativos aplicados -> Vidro: ${glassCount}, Cromado: ${chromeCount}`);
   }
 
+  function renderLightSetsUI() {
+    lightsSetsList.innerHTML = '';
+    if (activeLightSets.length === 0) {
+      lightsPanel.hidden = true;
+      btnLights.classList.remove('active');
+      return;
+    }
+
+    lightsPanel.hidden = false;
+    btnLights.classList.add('active');
+
+    activeLightSets.forEach((set) => {
+      const card = document.createElement('div');
+      card.style.cssText = 'padding:10px; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(255,255,255,0.04);';
+
+      const header = document.createElement('label');
+      header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; font-size:12px; font-weight:600; margin-bottom:8px; cursor:pointer;';
+      const title = document.createElement('span');
+      title.textContent = `${set.label} (${set.lights.length})`;
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.checked = true;
+      toggle.addEventListener('change', () => {
+        const on = toggle.checked;
+        set.lights.forEach((l) => (l.visible = on));
+        set.emitters.forEach((e) => (e.visible = on));
+        set.sprites.forEach((s) => (s.visible = on));
+      });
+      header.appendChild(title);
+      header.appendChild(toggle);
+      card.appendChild(header);
+
+      // Slider Intensidade
+      const rowInt = document.createElement('label');
+      rowInt.className = 'control-row';
+      rowInt.style.marginBottom = '8px';
+      const valInt = document.createElement('strong');
+      valInt.textContent = set.baseIntensity.toFixed(1);
+      const spanInt = document.createElement('span');
+      spanInt.append('Intensidade ', valInt);
+      const inpInt = document.createElement('input');
+      inpInt.type = 'range';
+      inpInt.min = '0';
+      inpInt.max = String(Math.max(40, set.baseIntensity * 4));
+      inpInt.step = '0.5';
+      inpInt.value = String(set.baseIntensity);
+      inpInt.addEventListener('input', () => {
+        const v = parseFloat(inpInt.value);
+        valInt.textContent = v.toFixed(1);
+        set.lights.forEach((l) => (l.intensity = v));
+      });
+      rowInt.appendChild(spanInt);
+      rowInt.appendChild(inpInt);
+      card.appendChild(rowInt);
+
+      // Slider Cone Angle
+      const rowCone = document.createElement('label');
+      rowCone.className = 'control-row';
+      rowCone.style.marginBottom = '0';
+      const valCone = document.createElement('strong');
+      valCone.textContent = `${Math.round(set.baseConeDeg)}°`;
+      const spanCone = document.createElement('span');
+      spanCone.append('Cone Angle ', valCone);
+      const inpCone = document.createElement('input');
+      inpCone.type = 'range';
+      inpCone.min = '10';
+      inpCone.max = '85';
+      inpCone.step = '1';
+      inpCone.value = String(Math.round(set.baseConeDeg));
+      inpCone.addEventListener('input', () => {
+        const deg = parseFloat(inpCone.value);
+        valCone.textContent = `${Math.round(deg)}°`;
+        const rad = THREE.MathUtils.degToRad(deg);
+        set.lights.forEach((l) => (l.angle = rad));
+      });
+      rowCone.appendChild(spanCone);
+      rowCone.appendChild(inpCone);
+      card.appendChild(rowCone);
+
+      lightsSetsList.appendChild(card);
+    });
+  }
+
   function applyMetadata(meta: MiraiMetadata) {
     if (currentRoot && meta.materialPresets) {
       applyNativeMaterialPresets(currentRoot, meta.materialPresets);
@@ -271,7 +434,11 @@ async function initWebGPUViewer() {
     while (metadataLightsGroup.children.length > 0) {
       metadataLightsGroup.remove(metadataLightsGroup.children[0]);
     }
-    if (!meta.lights || !currentRoot) return;
+    activeLightSets = [];
+    if (!meta.lights || !currentRoot) {
+      renderLightSetsUI();
+      return;
+    }
 
     let scale = 0.01;
     if (meta.bboxMin && meta.bboxMax) {
@@ -286,12 +453,84 @@ async function initWebGPUViewer() {
       if (maxSpan > 0.0001 && glbSpan > 0.0001) scale = glbSpan / maxSpan;
     }
 
+    const setMap = new Map<string, LightSetControl>();
+
     meta.lights.forEach((l) => {
+      const groupId = l.instanceGroup || `Unique_${l.name}`;
       const col = new THREE.Color(l.rgb[0] / 255, l.rgb[1] / 255, l.rgb[2] / 255);
-      const pt = new THREE.PointLight(col, Math.min(Math.max(l.intensity * 0.08, 0.3), 10), 16, 1.8);
-      pt.position.set(l.pos[0] * scale, l.pos[2] * scale, -l.pos[1] * scale);
-      metadataLightsGroup.add(pt);
+      const pos = new THREE.Vector3(l.pos[0] * scale, l.pos[2] * scale, -l.pos[1] * scale);
+      const dir = l.dir
+        ? new THREE.Vector3(l.dir[0], l.dir[2], -l.dir[1]).normalize()
+        : new THREE.Vector3(0, -1, 0);
+
+      const coneDeg = Math.min(Math.max(l.coneAngle ?? 55, 10), 85);
+      const baseInt = Math.min(Math.max(l.intensity * 0.25, 1.5), 25);
+
+      const spot = new THREE.SpotLight(col, baseInt, 22, THREE.MathUtils.degToRad(coneDeg), 0.55, 1.6);
+      spot.position.copy(pos);
+      spot.target.position.copy(pos).add(dir.clone().multiplyScalar(3.0));
+      metadataLightsGroup.add(spot);
+      metadataLightsGroup.add(spot.target);
+
+      let setCtrl = setMap.get(groupId);
+      if (!setCtrl) {
+        setCtrl = {
+          id: groupId,
+          label: l.name.replace(/_\d+$/, ''),
+          lights: [],
+          emitters: [],
+          sprites: [],
+          baseIntensity: baseInt,
+          baseConeDeg: coneDeg,
+        };
+        setMap.set(groupId, setCtrl);
+      }
+      setCtrl.lights.push(spot);
+
+      // Emissor visual (entra no canal emissive -> Bloom confinado) + Glare Streaks SOMENTE se a luz for visível!
+      if (l.visible !== false && l.bloom !== false) {
+        const w = Math.min(Math.max((l.width ?? 12) * scale, 0.04), 0.45);
+        const h = Math.min(Math.max((l.height ?? 12) * scale, 0.04), 0.45);
+        const geom =
+          l.shape === 'rectangle'
+            ? new THREE.PlaneGeometry(w, h)
+            : new THREE.CircleGeometry(w * 0.5, 16);
+
+        const emMat = new THREE.MeshStandardMaterial({
+          color: col,
+          emissive: col,
+          emissiveIntensity: 2.0,
+          roughness: 0.2,
+          side: THREE.DoubleSide,
+        });
+        const fixture = new THREE.Mesh(geom, emMat);
+        fixture.position.copy(pos);
+        fixture.lookAt(pos.clone().add(dir));
+        metadataLightsGroup.add(fixture);
+        setCtrl.emitters.push(fixture);
+
+        // Corona-style Glare Streak Sprite (100% confinado às luzes visíveis!)
+        if (streakTexture) {
+          const spMat = new THREE.SpriteMaterial({
+            map: streakTexture,
+            color: col,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            opacity: 0.85,
+          });
+          const sprite = new THREE.Sprite(spMat);
+          sprite.position.copy(pos);
+          const sScale = Math.max(w, 0.12) * 3.8 * currentGlareSize;
+          sprite.scale.set(sScale, sScale, 1);
+          metadataLightsGroup.add(sprite);
+          setCtrl.sprites.push(sprite);
+        }
+      }
     });
+
+    activeLightSets = Array.from(setMap.values());
+    renderLightSetsUI();
   }
 
   function loadFiles(files: FileList | File[]) {
@@ -380,6 +619,10 @@ async function initWebGPUViewer() {
     settingsPanel.hidden = !settingsPanel.hidden;
     btnSettings.classList.toggle('active', !settingsPanel.hidden);
   });
+  btnLights.addEventListener('click', () => {
+    lightsPanel.hidden = !lightsPanel.hidden;
+    btnLights.classList.toggle('active', !lightsPanel.hidden);
+  });
   document.getElementById('btn-fullscreen')!.addEventListener('click', () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
     else document.exitFullscreen().catch(() => {});
@@ -400,6 +643,28 @@ async function initWebGPUViewer() {
   bindRange('ctrl-env', 'val-env', (v) => (scene.environmentIntensity = v));
   bindRange('ctrl-sun', 'val-sun', (v) => (sunLight.intensity = v));
   bindRange('ctrl-bloom', 'val-bloom', (v) => (bloomNode.strength.value = v));
+  bindRange('ctrl-streaks', 'val-streaks', (v) => {
+    currentStreakCount = Math.round(v);
+    document.getElementById('val-streaks')!.textContent = String(currentStreakCount);
+    const oldTex = streakTexture;
+    streakTexture = createStreakTexture(currentStreakCount);
+    activeLightSets.forEach((set) => {
+      set.sprites.forEach((sp) => {
+        sp.material.map = streakTexture;
+        sp.material.needsUpdate = true;
+      });
+    });
+    oldTex?.dispose();
+  });
+  bindRange('ctrl-glare-size', 'val-glare-size', (v) => {
+    const ratio = v / currentGlareSize;
+    currentGlareSize = v;
+    activeLightSets.forEach((set) => {
+      set.sprites.forEach((sp) => {
+        sp.scale.multiplyScalar(ratio);
+      });
+    });
+  });
 
   // Drag & Drop
   let dragCount = 0;

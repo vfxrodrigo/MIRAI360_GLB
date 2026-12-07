@@ -315,10 +315,22 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 return gMat
             )
 
-            -- Base Color / Diffuse
-            if isProperty origMat #baseColor then gMat.baseColor = origMat.baseColor
-            else if isProperty origMat #colorDiffuse then gMat.baseColor = origMat.colorDiffuse
-            else if isProperty origMat #diffuse then gMat.baseColor = origMat.diffuse
+            -- ================================================================
+            -- TRADUÇÃO FÍSICA CORONA (Legacy & Physical) / V-RAY -> glTF PBR
+            -- ================================================================
+            local isCoronaLegacy = (findString clsName "coronamtl" != undefined)
+            local isCoronaPhys   = (findString clsName "coronaphysicalmtl" != undefined)
+
+            -- 1. Base Color / Diffuse (respeitando levelDiffuse / baseLevel)
+            local baseCol = color 180 180 180
+            if isProperty origMat #baseColor then baseCol = origMat.baseColor
+            else if isProperty origMat #colorDiffuse then baseCol = origMat.colorDiffuse
+            else if isProperty origMat #diffuse then baseCol = origMat.diffuse
+
+            local diffLevel = 1.0
+            if isProperty origMat #levelDiffuse then diffLevel = origMat.levelDiffuse
+            else if isProperty origMat #baseLevel then diffLevel = origMat.baseLevel
+            gMat.baseColor = color ((baseCol.r * diffLevel) as integer) ((baseCol.g * diffLevel) as integer) ((baseCol.b * diffLevel) as integer)
 
             local diffMap = undefined
             if isProperty origMat #baseTexmap then diffMap = origMat.baseTexmap
@@ -327,11 +339,58 @@ RECURSOS CONSOLIDADOS v2.0.0:
             if diffMap != undefined do
                 gMat.baseColorMap = ResolveTexmapToBitmap diffMap texDir (aliasName + "_base") reuseCache:reuseCache allowBake:allowBake
 
-            -- Roughness / Glossiness (valor + mapa)
-            if isProperty origMat #baseRoughness then gMat.roughness = origMat.baseRoughness
-            else if isProperty origMat #reflectGlossiness then gMat.roughness = InvertGloss origMat.reflectGlossiness
-            else if isProperty origMat #reflection_glossiness then gMat.roughness = InvertGloss origMat.reflection_glossiness
-            else gMat.roughness = 0.5
+            -- 2. Detecção de Metal / Cromo (Corona Physical metalnessMode OU Corona Legacy fresnelIor >= 5)
+            local isMetal = false
+            local reflLevel = 1.0
+            if isProperty origMat #levelReflect then reflLevel = origMat.levelReflect
+
+            if isCoronaPhys and isProperty origMat #metalnessMode and origMat.metalnessMode == 1 then
+            (
+                isMetal = true
+                gMat.metalness = 1.0
+            )
+            else if isCoronaLegacy and isProperty origMat #fresnelIor and origMat.fresnelIor >= 5.0 and reflLevel >= 0.45 then
+            (
+                -- No Corona Legacy, cromados têm fresnelIor alto (6..999) e a cor metálica fica em colorReflect
+                isMetal = true
+                gMat.metalness = 1.0
+                if isProperty origMat #colorReflect and origMat.colorReflect != undefined do
+                    gMat.baseColor = origMat.colorReflect
+            )
+            else if isProperty origMat #reflection_metalness then
+            (
+                gMat.metalness = origMat.reflection_metalness
+                if gMat.metalness > 0.7 do isMetal = true
+            )
+            else
+            (
+                gMat.metalness = 0.0
+            )
+
+            -- 3. Roughness / Glossiness (respeitando levelReflect para não deixar carpete/tecido brilhante!)
+            local roughVal = 0.5
+            if isCoronaPhys and isProperty origMat #baseRoughness then
+            (
+                roughVal = origMat.baseRoughness
+            )
+            else if isCoronaLegacy and isProperty origMat #reflectGlossiness then
+            (
+                if reflLevel < 0.05 then
+                    roughVal = 0.96 -- Reflexo desligado no Corona -> 100% fosco (carpete, reboco, tecido)
+                else
+                (
+                    local invG = InvertGloss origMat.reflectGlossiness
+                    -- Se o nível de reflexo for baixo (ex.: 0.2), aumenta a rugosidade proporcionalmente
+                    roughVal = invG + (1.0 - reflLevel) * (1.0 - invG) * 0.7
+                )
+            )
+            else if isProperty origMat #reflection_glossiness then
+            (
+                roughVal = InvertGloss origMat.reflection_glossiness
+            )
+
+            if isMetal do roughVal = amax 0.04 (amin roughVal 0.45)
+            gMat.roughness = amax 0.04 (amin 0.98 roughVal)
 
             local roughMap = undefined
             if isProperty origMat #baseRoughnessTexmap then roughMap = origMat.baseRoughnessTexmap
@@ -340,12 +399,7 @@ RECURSOS CONSOLIDADOS v2.0.0:
             if roughMap != undefined and isProperty gMat #roughnessMap do
                 gMat.roughnessMap = ResolveTexmapToBitmap roughMap texDir (aliasName + "_rough") reuseCache:reuseCache allowBake:allowBake
 
-            -- Metalness (valor + mapa)
-            if isProperty origMat #metalnessMode then
-                gMat.metalness = if origMat.metalnessMode == 1 then 1.0 else 0.0
-            else if isProperty origMat #reflection_metalness then
-                gMat.metalness = origMat.reflection_metalness
-
+            -- Mapa de Metalness
             local metalMap = undefined
             if isProperty origMat #metalnessTexmap then metalMap = origMat.metalnessTexmap
             else if isProperty origMat #texmap_metalness then metalMap = origMat.texmap_metalness

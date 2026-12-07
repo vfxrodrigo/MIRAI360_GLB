@@ -6,10 +6,13 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './style.css';
 
 type NavMode = 'orbit' | 'walk';
+
+const BLOOM_LAYER = 1;
 
 interface Viewpoint {
   name: string;
@@ -27,7 +30,10 @@ interface MiraiMetadata {
     pos: [number, number, number];
     rgb: [number, number, number];
     intensity: number;
+    size?: number;
+    bloom?: boolean;
   }>;
+  emissiveMaterials?: string[];
   cameras?: Array<{
     handle: number;
     name: string;
@@ -41,8 +47,14 @@ interface MiraiMetadata {
 class MiraiGLBViewer {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer;
+  private bloomComposer: EffectComposer;
+  private finalComposer: EffectComposer;
   private bloomPass: UnrealBloomPass;
+  private bloomLayer = new THREE.Layers();
+  private darkMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 });
+  private savedMaterials = new Map<string, THREE.Material | THREE.Material[]>();
+  private savedBackground: THREE.Color | THREE.Texture | null = null;
+
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private orbit: OrbitControls;
@@ -91,6 +103,7 @@ class MiraiGLBViewer {
 
   constructor() {
     this.container = document.getElementById('canvas-container')!;
+    this.bloomLayer.set(BLOOM_LAYER);
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -117,21 +130,55 @@ class MiraiGLBViewer {
     this.camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 1000);
     this.camera.position.set(4.5, 2.2, 5.5);
 
-    // Post-Processing (Selective Bloom + Tone Mapping Output)
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // Selective Bloom Pipeline (apenas objetos na BLOOM_LAYER recebem bloom)
+    const renderScene = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.28, // strength
+      0.55, // strength
       0.45, // radius
-      0.92  // threshold (apenas luzes/emissivos fortes brilham)
+      0.15  // threshold baixo porque apenas as luzes são renderizadas neste pass
     );
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new OutputPass());
+
+    this.bloomComposer = new EffectComposer(this.renderer);
+    this.bloomComposer.renderToScreen = false;
+    this.bloomComposer.addPass(renderScene);
+    this.bloomComposer.addPass(this.bloomPass);
+
+    const mixPass = new ShaderPass(
+      new THREE.ShaderMaterial({
+        uniforms: {
+          baseTexture: { value: null },
+          bloomTexture: { value: this.bloomComposer.renderTarget2.texture },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D baseTexture;
+          uniform sampler2D bloomTexture;
+          varying vec2 vUv;
+          void main() {
+            gl_FragColor = texture2D(baseTexture, vUv) + texture2D(bloomTexture, vUv);
+          }
+        `,
+        defines: {},
+      }),
+      'baseTexture'
+    );
+    mixPass.needsSwap = true;
+
+    this.finalComposer = new EffectComposer(this.renderer);
+    this.finalComposer.addPass(renderScene);
+    this.finalComposer.addPass(mixPass);
+    this.finalComposer.addPass(new OutputPass());
 
     // Studio Light Rig + Ground Shadow Catcher
     this.studioRig = new THREE.Group();
-    this.sunLight = new THREE.DirectionalLight(0xfff7ed, 1.6);
+    this.sunLight = new THREE.DirectionalLight(0xfff7ed, 1.4);
     this.sunLight.position.set(8, 12, 8);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -140,7 +187,7 @@ class MiraiGLBViewer {
     this.studioRig.add(this.sunLight);
     this.studioRig.add(this.sunLight.target);
 
-    const hemiLight = new THREE.HemisphereLight(0xe2ecff, 0x1c2230, 0.55);
+    const hemiLight = new THREE.HemisphereLight(0xe2ecff, 0x1c2230, 0.5);
     this.studioRig.add(hemiLight);
 
     this.shadowGround = new THREE.Mesh(
@@ -225,16 +272,18 @@ class MiraiGLBViewer {
     sculpture.castShadow = true;
     group.add(sculpture);
 
+    // Apenas o painel emissivo entra na BLOOM_LAYER
     const lightbox = new THREE.Mesh(
       new THREE.BoxGeometry(2.6, 1.6, 0.08),
       new THREE.MeshStandardMaterial({
         color: 0x1c2838,
         emissive: 0x38bdf8,
-        emissiveIntensity: 1.4,
+        emissiveIntensity: 1.0,
         roughness: 0.3,
       })
     );
     lightbox.position.set(0, 1.9, -4.85);
+    lightbox.layers.enable(BLOOM_LAYER);
     group.add(lightbox);
 
     this.setSceneRoot(group, 'Cena de Demonstração (Arraste .glb + _metadata.json)');
@@ -276,20 +325,47 @@ class MiraiGLBViewer {
       this.metadataLightsGroup.remove(this.metadataLightsGroup.children[0]);
     }
 
-    // Reconstruir luzes do 3ds Max (Max Z-up cm -> Three.js Y-up m)
+    // 1. Reconstruir luzes exportadas do 3ds Max + emissor visual com Bloom seletivo (BLOOM_LAYER)
     if (meta.lights && meta.lights.length > 0) {
       meta.lights.forEach((l) => {
         const color = new THREE.Color(l.rgb[0] / 255, l.rgb[1] / 255, l.rgb[2] / 255);
-        const intensity = Math.min(Math.max(l.intensity * 0.12, 0.4), 18);
-        const pt = new THREE.PointLight(color, intensity, 18, 1.6);
-        // Conversão Max [x, y, z] -> glTF [x, z, -y] (escala cm -> m se > 50)
         const scale = Math.max(Math.abs(l.pos[0]), Math.abs(l.pos[1]), Math.abs(l.pos[2])) > 50 ? 0.01 : 1;
-        pt.position.set(l.pos[0] * scale, l.pos[2] * scale, -l.pos[1] * scale);
+        const pos = new THREE.Vector3(l.pos[0] * scale, l.pos[2] * scale, -l.pos[1] * scale);
+
+        const intensity = Math.min(Math.max(l.intensity * 0.08, 0.3), 12);
+        const pt = new THREE.PointLight(color, intensity, 16, 1.8);
+        pt.position.copy(pos);
         this.metadataLightsGroup.add(pt);
+
+        // Emissor visual que recebe o Bloom seletivo (somente se bloom !== false)
+        if (l.bloom !== false) {
+          const radius = Math.min(Math.max((l.size ?? 0.12) * scale * 0.35, 0.04), 0.22);
+          const bulb = new THREE.Mesh(
+            new THREE.SphereGeometry(radius, 12, 12),
+            new THREE.MeshBasicMaterial({ color })
+          );
+          bulb.position.copy(pos);
+          bulb.layers.enable(BLOOM_LAYER);
+          this.metadataLightsGroup.add(bulb);
+        }
       });
     }
 
-    // Reconstruir câmeras do 3ds Max como Viewpoints
+    // 2. Habilitar Bloom seletivo apenas nos materiais emissivos listados no JSON
+    if (meta.emissiveMaterials && meta.emissiveMaterials.length > 0 && this.currentRoot) {
+      const emissiveSet = new Set(meta.emissiveMaterials);
+      this.currentRoot.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          if (mats.some((m) => m && emissiveSet.has(m.name))) {
+            mesh.layers.enable(BLOOM_LAYER);
+          }
+        }
+      });
+    }
+
+    // 3. Reconstruir câmeras do 3ds Max como Viewpoints
     if (meta.cameras && meta.cameras.length > 0) {
       meta.cameras.forEach((c) => {
         const scale = Math.max(Math.abs(c.pos[0]), Math.abs(c.pos[1]), Math.abs(c.pos[2])) > 50 ? 0.01 : 1;
@@ -342,7 +418,7 @@ class MiraiGLBViewer {
       }
     });
 
-    const jsonLights = this.metadataLightsGroup.children.length;
+    const jsonLights = this.metadataLightsGroup.children.filter((c) => (c as THREE.Light).isLight).length;
     this.sceneStatsEl.innerHTML =
       `Malhas: <strong>${meshes}</strong> · Triângulos: <strong>${Math.round(triangles).toLocaleString('pt-BR')}</strong><br/>` +
       `Lightmaps: <strong>${lightmapped}</strong> · Luzes JSON: <strong>${jsonLights}</strong>`;
@@ -520,7 +596,8 @@ class MiraiGLBViewer {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.composer.setSize(window.innerWidth, window.innerHeight);
+      this.bloomComposer.setSize(window.innerWidth, window.innerHeight);
+      this.finalComposer.setSize(window.innerWidth, window.innerHeight);
     });
 
     window.addEventListener('keydown', (e) => {
@@ -747,6 +824,33 @@ class MiraiGLBViewer {
     }
   }
 
+  private renderSelectiveBloom(): void {
+    // Escurece tudo que NÃO está na BLOOM_LAYER
+    this.savedBackground = this.scene.background;
+    this.scene.background = new THREE.Color(0x000000);
+    this.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && !this.bloomLayer.test(obj.layers)) {
+        const mesh = obj as THREE.Mesh;
+        this.savedMaterials.set(mesh.uuid, mesh.material);
+        mesh.material = this.darkMaterial;
+      }
+    });
+
+    this.bloomComposer.render();
+
+    // Restaura materiais e fundo
+    this.scene.background = this.savedBackground;
+    this.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && this.savedMaterials.has(obj.uuid)) {
+        const mesh = obj as THREE.Mesh;
+        mesh.material = this.savedMaterials.get(mesh.uuid)!;
+        this.savedMaterials.delete(mesh.uuid);
+      }
+    });
+
+    this.finalComposer.render();
+  }
+
   private animate = (): void => {
     requestAnimationFrame(this.animate);
     const dt = Math.min(this.clock.getDelta(), 0.1);
@@ -758,7 +862,7 @@ class MiraiGLBViewer {
       this.orbit.update();
     }
 
-    this.composer.render();
+    this.renderSelectiveBloom();
   };
 }
 

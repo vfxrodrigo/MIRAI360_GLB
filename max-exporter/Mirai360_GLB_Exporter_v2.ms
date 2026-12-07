@@ -89,6 +89,7 @@ RECURSOS CONSOLIDADOS v2.0.0:
         local matAliasCacheVals = #()
         local matConvertedKeys = #()
         local matConvertedVals = #()
+        local emissiveMatAliases = #()
         local tempNodesToDelete = #()
 
         -- ====================================================================
@@ -308,6 +309,7 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 if resolvedMap != undefined do gMat.emissionMap = resolvedMap
                 gMat.roughness = 0.4
 
+                appendIfUnique emissiveMatAliases aliasName
                 append matConvertedKeys h
                 append matConvertedVals gMat
                 return gMat
@@ -477,9 +479,20 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 if isProperty n #intensity then inten = n.intensity
                 else if isProperty n #multiplier then inten = n.multiplier
 
+                local lSize = 0.15
+                if isProperty n #width and isProperty n #height then lSize = amax 0.05 ((n.width + n.height) * 0.5)
+                else if isProperty n #radius then lSize = amax 0.05 n.radius
+
                 if lightCount > 0 do format ",\n" to:f
-                format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten to:f
+                format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %, \"size\": %, \"bloom\": true}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten lSize to:f
                 lightCount += 1
+            )
+
+            format "\n  ],\n  \"emissiveMaterials\": [\n" to:f
+            for i = 1 to emissiveMatAliases.count do
+            (
+                if i > 1 do format ",\n" to:f
+                format "    \"%\"" emissiveMatAliases[i] to:f
             )
 
             format "\n  ],\n  \"cameras\": [\n" to:f
@@ -554,6 +567,7 @@ RECURSOS CONSOLIDADOS v2.0.0:
             matAliasCacheVals = #()
             matConvertedKeys = #()
             matConvertedVals = #()
+            emissiveMatAliases = #()
 
             local exportDir = getFilenamePath exportPath
             local baseName = getFilenameFile exportPath

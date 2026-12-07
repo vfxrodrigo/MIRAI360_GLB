@@ -9,6 +9,7 @@ import {
   uniform,
 } from 'three/tsl';
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js';
+import { ao as gtao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { denoise } from 'three/examples/jsm/tsl/display/DenoiseNode.js';
 import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
@@ -104,22 +105,35 @@ async function initWebGPUViewer() {
   const scenePassDepth = scenePass.getTextureNode('depth');
   const scenePassNormal = scenePass.getTextureNode('normal');
 
-  const giPass = ssgi(scenePassColor, scenePassDepth, scenePassNormal, camera);
-  giPass.sliceCount.value = 4;
-  giPass.stepCount.value = 16;
-  giPass.useTemporalFiltering = false; // Desligado para imagem 100% estável sem tremor
+  // 1. GTAO dedicado em alta qualidade + Denoiser espacial forte (elimina flicker do AO ao girar!)
+  const gtaoPass = gtao(scenePassDepth, scenePassNormal, camera);
+  gtaoPass.samples.value = 16;
+  gtaoPass.radius.value = 0.45;
+  gtaoPass.scale.value = 1.0;
 
-  // Denoiser espacial guiado por Depth + Normal (limpa ruído do GI e do AO)
+  const denoisedAO = denoise(gtaoPass.getTextureNode(), scenePassDepth, scenePassNormal, camera);
+  denoisedAO.radius.value = 6;
+  denoisedAO.lumaPhi.value = 5;
+  denoisedAO.depthPhi.value = 5;
+  denoisedAO.normalPhi.value = 5;
+
+  // 2. SSGI para rebatimento de cor (GI) + Denoiser espacial
+  const giPass = ssgi(scenePassColor, scenePassDepth, scenePassNormal, camera);
+  giPass.sliceCount.value = 3;
+  giPass.stepCount.value = 12;
+  giPass.useTemporalFiltering = false;
+
   const denoisedGI = denoise(giPass, scenePassDepth, scenePassNormal, camera) as unknown as ReturnType<typeof vec4>;
+  const denoisedAOVec = denoisedAO as unknown as ReturnType<typeof vec4>;
 
   const giIntensity = uniform(1.2);
   const aoIntensity = uniform(1.4);
 
   const gi = denoisedGI.rgb.mul(giIntensity);
-  const ao = denoisedGI.a.pow(aoIntensity);
+  const aoFactor = denoisedAOVec.r.pow(aoIntensity);
 
   const composite = vec4(
-    scenePassColor.rgb.mul(ao).add(scenePassDiffuse.rgb.mul(gi)),
+    scenePassColor.rgb.mul(aoFactor).add(scenePassDiffuse.rgb.mul(gi)),
     scenePassColor.a
   );
 

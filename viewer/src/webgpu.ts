@@ -109,7 +109,7 @@ async function initWebGPUViewer() {
   giPass.useTemporalFiltering = true;
 
   // Denoiser espacial guiado por Depth + Normal (limpa ruído do GI e do AO)
-  const denoisedGI = vec4(denoise(giPass, scenePassDepth, scenePassNormal, camera));
+  const denoisedGI = denoise(giPass, scenePassDepth, scenePassNormal, camera) as unknown as ReturnType<typeof vec4>;
 
   const giIntensity = uniform(1.2);
   const aoIntensity = uniform(1.4);

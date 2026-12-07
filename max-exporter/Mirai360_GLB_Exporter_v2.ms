@@ -217,25 +217,81 @@ RECURSOS CONSOLIDADOS v2.0.0:
             resolved
         )
 
-        -- Extrai ou faz auto-bake de Texmap para Bitmaptexture glTF-compatível
+        -- Detecta Cropping/Placement (Bitmaptexture: apply/clipu..h | CoronaBitmap: cropOn/cropU..H)
+        fn IsTexmapCropped texmap =
+        (
+            if texmap == undefined then return false
+            if isProperty texmap #apply and texmap.apply == true then return true
+            if isProperty texmap #cropOn and texmap.cropOn == true then return true
+            if isProperty texmap #cropon and texmap.cropon == true then return true
+            false
+        )
+
+        fn CropAndSaveBitmap srcFile texmap targetPath =
+        (
+            if not (doesFileExist srcFile) then return undefined
+            local u = 0.0, v = 0.0, w = 1.0, h = 1.0
+            if isProperty texmap #clipu do u = texmap.clipu
+            if isProperty texmap #cropU do u = texmap.cropU
+            if isProperty texmap #clipv do v = texmap.clipv
+            if isProperty texmap #cropV do v = texmap.cropV
+            if isProperty texmap #clipw do w = texmap.clipw
+            if isProperty texmap #cropW do w = texmap.cropW
+            if isProperty texmap #cliph do h = texmap.cliph
+            if isProperty texmap #cropH do h = texmap.cropH
+
+            local srcBmp = openBitmap srcFile
+            if srcBmp == undefined then return undefined
+            local fullW = srcBmp.width
+            local fullH = srcBmp.height
+            local cropX = amax 0 (int (u * fullW))
+            local cropY = amax 0 (int (v * fullH))
+            local cropW = amax 2 (int (w * fullW))
+            local cropH = amax 2 (int (h * fullH))
+            if (cropX + cropW) > fullW do cropW = fullW - cropX
+            if (cropY + cropH) > fullH do cropH = fullH - cropY
+
+            local destBmp = bitmap cropW cropH filename:targetPath
+            pasteBitmap srcBmp destBmp (box2 cropX cropY cropW cropH) [0, 0]
+            save destBmp
+            close destBmp
+            close srcBmp
+            free destBmp
+            free srcBmp
+            if (doesFileExist targetPath) then targetPath else undefined
+        )
+
+        -- Extrai ou faz auto-bake de Texmap para Bitmaptexture glTF-compatível (respeitando CROP!)
         fn ResolveTexmapToBitmap texmap texDir baseTag reuseCache:true allowBake:true =
         (
             if texmap == undefined then return undefined
 
             -- Caso 1: Bitmaptexture ou CoronaBitmap direto
-            local cls = (classOf texmap) as string
             local rawFile = undefined
             if isProperty texmap #filename then rawFile = texmap.filename
             else if isProperty texmap #file then rawFile = texmap.file
 
             if rawFile != undefined and rawFile != "" do
             (
-                local localFile = LocalizeTexture rawFile texDir reuseCache:reuseCache
-                if localFile != undefined do
+                local resolvedSrc = rawFile
+                if not (doesFileExist resolvedSrc) do
                 (
-                    local bm = Bitmaptexture filename:localFile
-                    return bm
+                    local mp = mapPaths.getFullFilePath (filenameFromPath rawFile)
+                    if mp != undefined and (doesFileExist mp) then resolvedSrc = mp
                 )
+
+                -- Se tiver Crop ativo, recorta fisicamente a região visível em PNG
+                if (IsTexmapCropped texmap) and (doesFileExist resolvedSrc) do
+                (
+                    local cropPath = texDir + "\\" + (SanitizeName baseTag) + "_crop.png"
+                    if reuseCache and (doesFileExist cropPath) then
+                        return (Bitmaptexture filename:cropPath)
+                    local cropped = CropAndSaveBitmap resolvedSrc texmap cropPath
+                    if cropped != undefined do return (Bitmaptexture filename:cropped)
+                )
+
+                local localFile = LocalizeTexture resolvedSrc texDir reuseCache:reuseCache
+                if localFile != undefined do return (Bitmaptexture filename:localFile)
             )
 
             -- Caso 2: Procedural / Composite / ColorCorrect -> Auto-Bake (renderMap)
@@ -339,23 +395,23 @@ RECURSOS CONSOLIDADOS v2.0.0:
             if diffMap != undefined do
                 gMat.baseColorMap = ResolveTexmapToBitmap diffMap texDir (aliasName + "_base") reuseCache:reuseCache allowBake:allowBake
 
-            -- 2. Detecção de Metal / Cromo (Corona Physical metalnessMode OU Corona Legacy fresnelIor >= 5)
+            -- 2. Detecção de Metal / Cromo (Corona Physical metalnessMode / baseIor >= 3 / Corona Legacy fresnelIor >= 3 / nome)
             local isMetal = false
             local reflLevel = 1.0
+            local mNameLow = toLower origMat.name
             if isProperty origMat #levelReflect then reflLevel = origMat.levelReflect
 
-            if isCoronaPhys and isProperty origMat #metalnessMode and origMat.metalnessMode == 1 then
+            if (isCoronaPhys and isProperty origMat #metalnessMode and origMat.metalnessMode == 1) or
+               (isProperty origMat #baseIor and origMat.baseIor >= 3.0) or
+               (isCoronaLegacy and isProperty origMat #fresnelIor and origMat.fresnelIor >= 3.0 and reflLevel >= 0.45) or
+               (findString mNameLow "crom" != undefined) or (findString mNameLow "chrom" != undefined) or (findString mNameLow "inox" != undefined) then
             (
                 isMetal = true
                 gMat.metalness = 1.0
-            )
-            else if isCoronaLegacy and isProperty origMat #fresnelIor and origMat.fresnelIor >= 5.0 and reflLevel >= 0.45 then
-            (
-                -- No Corona Legacy, cromados têm fresnelIor alto (6..999) e a cor metálica fica em colorReflect
-                isMetal = true
-                gMat.metalness = 1.0
-                if isProperty origMat #colorReflect and origMat.colorReflect != undefined do
+                if isCoronaLegacy and isProperty origMat #colorReflect and origMat.colorReflect != undefined then
                     gMat.baseColor = origMat.colorReflect
+                else if (gMat.baseColor.r + gMat.baseColor.g + gMat.baseColor.b) < 90 do
+                    gMat.baseColor = color 215 215 220
             )
             else if isProperty origMat #reflection_metalness then
             (
@@ -423,7 +479,15 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 gMat.normalMap = ResolveTexmapToBitmap innerNormal texDir (aliasName + "_normal") reuseCache:reuseCache allowBake:allowBake
             )
 
-            -- Vidro (Transmission PBR)
+            -- Folhagens / Plantas (Translucency -> doubleSided + evita escurecimento)
+            if isProperty origMat #translucencyFraction and origMat.translucencyFraction > 0.05 do
+            (
+                if isProperty gMat #doubleSided do gMat.doubleSided = on
+                gMat.roughness = 0.65
+                gMat.metalness = 0.0
+            )
+
+            -- Vidro (Transmission PBR + Alpha Blend para transparência real em WebGL e WebGPU)
             if allowGlass do
             (
                 local refrLevel = 0.0
@@ -434,11 +498,15 @@ RECURSOS CONSOLIDADOS v2.0.0:
                     if classOf origMat.refraction == Color then
                         refrLevel = ((origMat.refraction.r + origMat.refraction.g + origMat.refraction.b) / 765.0)
                 )
-                if refrLevel > 0.25 do
+                local isGlassByName = (findString mNameLow "vidro" != undefined) or (findString mNameLow "glass" != undefined)
+                if refrLevel > 0.25 or isGlassByName do
                 (
-                    if isProperty gMat #enableTransmission do gMat.enableTransmission = true
-                    if isProperty gMat #transmission do gMat.transmission = amin 0.95 refrLevel
-                    gMat.roughness = amin gMat.roughness 0.12
+                    if isProperty gMat #enableTransmission do gMat.enableTransmission = on
+                    if isProperty gMat #transmission do gMat.transmission = if refrLevel > 0.25 then (amin 0.95 refrLevel) else 0.92
+                    if isProperty gMat #alphaMode do gMat.alphaMode = 3 -- Blend (garante transparência no WebGPU MRT)
+                    if isProperty gMat #alpha do gMat.alpha = 0.25
+                    gMat.roughness = 0.06
+                    gMat.metalness = 0.0
                 )
             )
 

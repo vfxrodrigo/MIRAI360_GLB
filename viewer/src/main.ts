@@ -10,7 +10,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 // @ts-expect-error n8ao ships JS without full TS declarations
 import { N8AOPass } from 'n8ao';
-import { WebGLPathTracer } from 'three-gpu-pathtracer';
+import { WebGLPathTracer, GradientEquirectTexture } from 'three-gpu-pathtracer';
 import './style.css';
 
 type NavMode = 'orbit' | 'walk';
@@ -63,6 +63,8 @@ class MiraiGLBViewer {
   private pathTracer: WebGLPathTracer;
   private pathTracerEnabled = false;
   private pathTracerDirty = true;
+  private pmremEnvTex: THREE.Texture | null = null;
+  private ptEnvTex: GradientEquirectTexture;
   private bloomLayer = new THREE.Layers();
   private darkMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 });
   private savedMaterials = new Map<string, THREE.Material | THREE.Material[]>();
@@ -137,10 +139,16 @@ class MiraiGLBViewer {
     this.scene.background = new THREE.Color(0x0f131b);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = envTex;
+    this.pmremEnvTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.pmremEnvTex;
     this.scene.environmentIntensity = 0.8;
     pmrem.dispose();
+
+    // Ambiente equiretangular dedicado para o Path Tracer GPU (não aceita PMREM)
+    this.ptEnvTex = new GradientEquirectTexture();
+    this.ptEnvTex.topColor.set(0xdbeafe);
+    this.ptEnvTex.bottomColor.set(0x262b36);
+    this.ptEnvTex.update();
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 1000);
@@ -483,9 +491,12 @@ class MiraiGLBViewer {
     this.ptBadge.hidden = !enabled;
 
     if (enabled) {
+      // Path Tracer exige ambiente equiretangular (não PMREM) e não suporta ShadowMaterial
+      this.shadowGround.visible = false;
+      this.scene.environment = this.ptEnvTex;
+
       if (this.pathTracerDirty) {
         this.showLoading('Preparando cena para Render GPU (Path Tracer)...');
-        // Dá 1 frame para o overlay de loading aparecer antes de compilar BVH
         requestAnimationFrame(() => {
           try {
             this.pathTracer.setScene(this.scene, this.camera);
@@ -495,7 +506,10 @@ class MiraiGLBViewer {
             this.pathTracerEnabled = false;
             this.btnPathTracer.classList.remove('active');
             this.ptBadge.hidden = true;
-            alert('Não foi possível iniciar o Path Tracer GPU nesta cena. Veja o console.');
+            this.shadowGround.visible = true;
+            this.scene.environment = this.pmremEnvTex;
+            const msg = e instanceof Error ? e.message : String(e);
+            alert(`Não foi possível iniciar o Path Tracer GPU:\n${msg}`);
           } finally {
             this.hideLoading();
           }
@@ -503,6 +517,9 @@ class MiraiGLBViewer {
       } else {
         this.pathTracer.updateCamera();
       }
+    } else {
+      this.shadowGround.visible = true;
+      this.scene.environment = this.pmremEnvTex;
     }
   }
 

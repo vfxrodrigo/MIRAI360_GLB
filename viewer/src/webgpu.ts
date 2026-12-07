@@ -5,13 +5,12 @@ import {
   output,
   normalView,
   diffuseColor,
-  velocity,
   vec4,
   uniform,
 } from 'three/tsl';
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js';
 import { denoise } from 'three/examples/jsm/tsl/display/DenoiseNode.js';
-import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js';
+import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -85,7 +84,7 @@ async function initWebGPUViewer() {
   const metadataLightsGroup = new THREE.Group();
   scene.add(metadataLightsGroup);
 
-  // TSL Post-Processing: MRT (Color + Diffuse + Normal + Velocity) -> SSGI (4x16) -> Denoise -> Bloom -> TRAA
+  // TSL Post-Processing: MRT (Color + Diffuse + Normal) -> SSGI (4x16) -> Denoise -> Bloom -> FXAA (zero tremor)
   const postProcessing = new THREE.PostProcessing(renderer);
   const scenePass = pass(scene, camera);
   scenePass.setMRT(
@@ -93,7 +92,6 @@ async function initWebGPUViewer() {
       output: output,
       diffuseColor: diffuseColor,
       normal: normalView,
-      velocity: velocity,
     })
   );
 
@@ -101,12 +99,11 @@ async function initWebGPUViewer() {
   const scenePassDiffuse = scenePass.getTextureNode('diffuseColor');
   const scenePassDepth = scenePass.getTextureNode('depth');
   const scenePassNormal = scenePass.getTextureNode('normal');
-  const scenePassVelocity = scenePass.getTextureNode('velocity');
 
   const giPass = ssgi(scenePassColor, scenePassDepth, scenePassNormal, camera);
-  giPass.sliceCount.value = 4;  // Dobrado (antes: 2)
-  giPass.stepCount.value = 16;  // Dobrado (antes: 8)
-  giPass.useTemporalFiltering = true;
+  giPass.sliceCount.value = 4;
+  giPass.stepCount.value = 16;
+  giPass.useTemporalFiltering = false; // Desligado para imagem 100% estável sem tremor
 
   // Denoiser espacial guiado por Depth + Normal (limpa ruído do GI e do AO)
   const denoisedGI = denoise(giPass, scenePassDepth, scenePassNormal, camera) as unknown as ReturnType<typeof vec4>;
@@ -125,8 +122,8 @@ async function initWebGPUViewer() {
   const bloomNode = bloom(composite, 0.25, 0.4, 0.92);
   const withBloom = composite.add(bloomNode);
 
-  // TRAA (Temporal Reprojection Anti-Aliasing) para suavização temporal em tempo real
-  postProcessing.outputNode = traa(withBloom, scenePassDepth, scenePassVelocity, camera);
+  // FXAA sem jitter de câmera (imagem totalmente firme e limpa)
+  postProcessing.outputNode = fxaa(withBloom);
 
   // GLTF + Draco
   const loader = new GLTFLoader();

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mirai360 — GLB Architectural Viewer</title>
+  </head>
+  <body>
+    <div id="canvas-container"></div>
+
+    <!-- Top-Left Brand & File Info -->
+    <header class="hud-brand">
+      <div class="brand-title">MIRAI<span>360</span></div>
+      <div id="scene-name" class="scene-name">Cena de Demonstração</div>
+    </header>
+
+    <!-- Bottom-Center Navigation Bar (Shapespark-style) -->
+    <nav class="hud-toolbar" aria-label="Controles de navegação">
+      <button id="btn-mode-orbit" class="tool-btn active" title="Modo Órbita (1)">
+        Órbita
+      </button>
+      <button id="btn-mode-walk" class="tool-btn" title="Modo Caminhada WASD (2)">
+        Caminhar
+      </button>
+      <div class="divider"></div>
+      <button id="btn-open-file" class="tool-btn" title="Abrir arquivo .glb / .gltf">
+        Abrir GLB
+      </button>
+      <button id="btn-reset-view" class="tool-btn" title="Enquadrar cena (R)">
+        Enquadrar
+      </button>
+      <button id="btn-toggle-settings" class="tool-btn" title="Ajustes visuais">
+        Ajustes
+      </button>
+      <button id="btn-fullscreen" class="tool-btn" title="Tela cheia (F)">
+        Tela Cheia
+      </button>
+      <input id="file-input" type="file" accept=".glb,.gltf" hidden />
+    </nav>
+
+    <!-- Top-Right Viewpoints Panel -->
+    <aside id="viewpoints-panel" class="hud-panel viewpoints-panel" hidden>
+      <div class="panel-header">Câmeras (Viewpoints)</div>
+      <div id="viewpoints-list" class="viewpoints-list"></div>
+    </aside>
+
+    <!-- Visual Settings Drawer -->
+    <aside id="settings-panel" class="hud-panel settings-panel" hidden>
+      <div class="panel-header">Ajustes Visuais</div>
+
+      <label class="control-row">
+        <span>Tone Mapping</span>
+        <select id="ctrl-tonemapping">
+          <option value="aces" selected>ACES Filmic</option>
+          <option value="agx">AgX</option>
+          <option value="neutral">Neutral</option>
+          <option value="none">Nenhum</option>
+        </select>
+      </label>
+
+      <label class="control-row">
+        <span>Exposição <strong id="val-exposure">1.00</strong></span>
+        <input id="ctrl-exposure" type="range" min="0.2" max="2.5" step="0.05" value="1.0" />
+      </label>
+
+      <label class="control-row">
+        <span>Ambiente (Reflexos) <strong id="val-env">0.80</strong></span>
+        <input id="ctrl-env" type="range" min="0" max="2.5" step="0.05" value="0.8" />
+      </label>
+
+      <label class="control-row">
+        <span>Lightmap <strong id="val-lightmap">1.00</strong></span>
+        <input id="ctrl-lightmap" type="range" min="0" max="3.0" step="0.05" value="1.0" />
+      </label>
+
+      <label class="control-row">
+        <span>Velocidade Caminhada <strong id="val-speed">3.0</strong> m/s</span>
+        <input id="ctrl-speed" type="range" min="0.5" max="10" step="0.5" value="3.0" />
+      </label>
+
+      <div id="scene-stats" class="scene-stats"></div>
+    </aside>
+
+    <!-- Walk Mode Hint -->
+    <div id="walk-hint" class="walk-hint" hidden>
+      Use <strong>W A S D</strong> para andar · <strong>Arraste o mouse</strong> para olhar · <strong>Q / E</strong> subir/descer
+    </div>
+
+    <!-- Drag & Drop Overlay -->
+    <div id="drop-overlay" class="drop-overlay" hidden>
+      <div class="drop-box">
+        <div class="drop-title">Solte seu arquivo .GLB aqui</div>
+        <div class="drop-sub">Suporta Draco, PBR, Lightmaps e Câmeras embutidas</div>
+      </div>
+    </div>
+
+    <!-- Loading Indicator -->
+    <div id="loading-overlay" class="loading-overlay" hidden>
+      <div class="spinner"></div>
+      <div id="loading-text">Carregando modelo...</div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -26,6 +26,7 @@ interface MiraiMetadata {
   units?: string;
   bboxMin?: [number, number, number];
   bboxMax?: [number, number, number];
+  lightmaps?: Record<string, string>;
   lights?: Array<{
     handle: number;
     name: string;
@@ -504,6 +505,22 @@ class MiraiGLBViewer {
     const arr = Array.from(files);
     const glbFile = arr.find((f) => f.name.toLowerCase().endsWith('.glb') || f.name.toLowerCase().endsWith('.gltf'));
     const jsonFile = arr.find((f) => f.name.toLowerCase().endsWith('.json'));
+    const imageFiles = arr.filter((f) => /\.(jpe?g|png|webp)$/i.test(f.name));
+
+    const applyImagesAndMeta = (metaText?: string) => {
+      let parsedMeta: MiraiMetadata | null = null;
+      if (metaText) {
+        try {
+          parsedMeta = JSON.parse(metaText) as MiraiMetadata;
+          this.applyMetadataJson(parsedMeta);
+        } catch (e) {
+          console.warn('Erro ao ler metadata JSON:', e);
+        }
+      }
+      if (imageFiles.length > 0) {
+        this.applyLightmapFiles(imageFiles, parsedMeta?.lightmaps);
+      }
+    };
 
     if (glbFile) {
       const url = URL.createObjectURL(glbFile);
@@ -514,13 +531,9 @@ class MiraiGLBViewer {
           URL.revokeObjectURL(url);
           this.onGltfLoaded(gltf.scene, gltf.cameras, glbFile.name);
           if (jsonFile) {
-            jsonFile.text().then((txt) => {
-              try {
-                this.applyMetadataJson(JSON.parse(txt) as MiraiMetadata);
-              } catch (e) {
-                console.warn('Erro ao ler metadata JSON:', e);
-              }
-            });
+            jsonFile.text().then((txt) => applyImagesAndMeta(txt));
+          } else {
+            applyImagesAndMeta();
           }
           this.hideLoading();
         },
@@ -533,14 +546,111 @@ class MiraiGLBViewer {
         }
       );
     } else if (jsonFile) {
-      jsonFile.text().then((txt) => {
-        try {
-          this.applyMetadataJson(JSON.parse(txt) as MiraiMetadata);
-        } catch (e) {
-          console.warn('Erro ao ler metadata JSON:', e);
-        }
-      });
+      jsonFile.text().then((txt) => applyImagesAndMeta(txt));
+    } else if (imageFiles.length > 0) {
+      applyImagesAndMeta();
     }
+  }
+
+  private applyLightmapFiles(imageFiles: File[], lightmapMap?: Record<string, string>): void {
+    if (!this.currentRoot) return;
+    const texLoader = new THREE.TextureLoader();
+
+    // Indexa arquivos pelo nome base (ex.: "Parede_1_lm.jpg")
+    const fileByName = new Map<string, File>();
+    imageFiles.forEach((f) => fileByName.set(f.name.toLowerCase(), f));
+
+    let applied = 0;
+    const pendingLoads: Promise<void>[] = [];
+
+    this.currentRoot.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+
+      // 1. Tenta casar pelo mapa do JSON (lightmaps[mesh.name]) ou pelo padrão <mesh.name>_lm.jpg
+      let matchedFile: File | undefined;
+      if (lightmapMap && lightmapMap[mesh.name]) {
+        const base = lightmapMap[mesh.name].split('/').pop()?.toLowerCase() ?? '';
+        matchedFile = fileByName.get(base);
+      }
+      if (!matchedFile) {
+        const candidate = `${mesh.name.toLowerCase()}_lm.jpg`;
+        matchedFile = fileByName.get(candidate) || fileByName.get(`${mesh.name.toLowerCase()}_lm.png`);
+      }
+      if (!matchedFile) return;
+
+      // Garante UV2 (uv1 no Three.js) para o lightMap
+      if (!mesh.geometry.attributes.uv1 && mesh.geometry.attributes.uv) {
+        mesh.geometry.setAttribute('uv1', mesh.geometry.attributes.uv);
+      }
+
+      const blobUrl = URL.createObjectURL(matchedFile);
+      const p = new Promise<void>((resolve) => {
+        texLoader.load(
+          blobUrl,
+          (tex) => {
+            URL.revokeObjectURL(blobUrl);
+            tex.flipY = false;
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.channel = 1; // UV Channel 2
+
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            mats.forEach((m) => {
+              if (m && 'lightMap' in m) {
+                const std = m as THREE.MeshStandardMaterial;
+                std.lightMap = tex;
+                std.lightMapIntensity = 1.15;
+                std.needsUpdate = true;
+              }
+            });
+            applied++;
+            resolve();
+          },
+          undefined,
+          () => {
+            URL.revokeObjectURL(blobUrl);
+            resolve();
+          }
+        );
+      });
+      pendingLoads.push(p);
+    });
+
+    Promise.all(pendingLoads).then(() => {
+      if (applied > 0 && this.currentRoot) {
+        // Reduz luz artificial de estúdio para destacar o GI assado do Corona/V-Ray
+        this.sunLight.intensity = 0.25;
+        const sunSlider = document.getElementById('ctrl-sun') as HTMLInputElement | null;
+        const sunVal = document.getElementById('val-sun');
+        if (sunSlider) sunSlider.value = '0.25';
+        if (sunVal) sunVal.textContent = '0.25';
+
+        // Gera Reflection Probe interno (CubeCamera) no centro do estande para reflexos realistas
+        this.captureInternalReflectionProbe(this.currentRoot);
+        this.updateSceneStats(this.currentRoot);
+      }
+    });
+  }
+
+  private captureInternalReflectionProbe(root: THREE.Object3D): void {
+    const box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) return;
+    const center = box.getCenter(new THREE.Vector3());
+
+    const cubeRT = new THREE.WebGLCubeRenderTarget(256, {
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter,
+    });
+    const cubeCam = new THREE.CubeCamera(0.1, 200, cubeRT);
+    cubeCam.position.copy(center);
+    cubeCam.update(this.renderer, this.scene);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envRT = pmrem.fromCubemap(cubeRT.texture);
+    this.scene.environment = envRT.texture;
+    this.scene.environmentIntensity = 0.65;
+    pmrem.dispose();
+    cubeRT.dispose();
   }
 
   private onGltfLoaded(root: THREE.Group, cameras: THREE.Camera[], label: string): void {

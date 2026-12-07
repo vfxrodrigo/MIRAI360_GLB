@@ -5,10 +5,13 @@ import {
   output,
   normalView,
   diffuseColor,
+  velocity,
   vec4,
   uniform,
 } from 'three/tsl';
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js';
+import { denoise } from 'three/examples/jsm/tsl/display/DenoiseNode.js';
+import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -82,7 +85,7 @@ async function initWebGPUViewer() {
   const metadataLightsGroup = new THREE.Group();
   scene.add(metadataLightsGroup);
 
-  // TSL Post-Processing: MRT Scene Pass -> SSGI (GI + AO) -> Bloom
+  // TSL Post-Processing: MRT (Color + Diffuse + Normal + Velocity) -> SSGI (4x16) -> Denoise -> Bloom -> TRAA
   const postProcessing = new THREE.PostProcessing(renderer);
   const scenePass = pass(scene, camera);
   scenePass.setMRT(
@@ -90,6 +93,7 @@ async function initWebGPUViewer() {
       output: output,
       diffuseColor: diffuseColor,
       normal: normalView,
+      velocity: velocity,
     })
   );
 
@@ -97,16 +101,21 @@ async function initWebGPUViewer() {
   const scenePassDiffuse = scenePass.getTextureNode('diffuseColor');
   const scenePassDepth = scenePass.getTextureNode('depth');
   const scenePassNormal = scenePass.getTextureNode('normal');
+  const scenePassVelocity = scenePass.getTextureNode('velocity');
 
   const giPass = ssgi(scenePassColor, scenePassDepth, scenePassNormal, camera);
-  giPass.sliceCount.value = 2;
-  giPass.stepCount.value = 8;
+  giPass.sliceCount.value = 4;  // Dobrado (antes: 2)
+  giPass.stepCount.value = 16;  // Dobrado (antes: 8)
+  giPass.useTemporalFiltering = true;
+
+  // Denoiser espacial guiado por Depth + Normal (limpa ruído do GI e do AO)
+  const denoisedGI = denoise(giPass, scenePassDepth, scenePassNormal, camera);
 
   const giIntensity = uniform(1.2);
   const aoIntensity = uniform(1.4);
 
-  const gi = giPass.rgb.mul(giIntensity);
-  const ao = giPass.a.pow(aoIntensity);
+  const gi = denoisedGI.rgb.mul(giIntensity);
+  const ao = denoisedGI.a.pow(aoIntensity);
 
   const composite = vec4(
     scenePassColor.rgb.mul(ao).add(scenePassDiffuse.rgb.mul(gi)),
@@ -114,7 +123,10 @@ async function initWebGPUViewer() {
   );
 
   const bloomNode = bloom(composite, 0.25, 0.4, 0.92);
-  postProcessing.outputNode = composite.add(bloomNode);
+  const withBloom = composite.add(bloomNode);
+
+  // TRAA (Temporal Reprojection Anti-Aliasing) para suavização temporal em tempo real
+  postProcessing.outputNode = traa(withBloom, scenePassDepth, scenePassVelocity, camera);
 
   // GLTF + Draco
   const loader = new GLTFLoader();

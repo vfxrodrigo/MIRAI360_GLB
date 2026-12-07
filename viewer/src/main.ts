@@ -3,6 +3,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './style.css';
 
 type NavMode = 'orbit' | 'walk';
@@ -14,15 +18,42 @@ interface Viewpoint {
   fov: number;
 }
 
+interface MiraiMetadata {
+  generator?: string;
+  lights?: Array<{
+    handle: number;
+    name: string;
+    class: string;
+    pos: [number, number, number];
+    rgb: [number, number, number];
+    intensity: number;
+  }>;
+  cameras?: Array<{
+    handle: number;
+    name: string;
+    pos: [number, number, number];
+    target: [number, number, number];
+    fov: number;
+    freeCamera?: boolean;
+  }>;
+}
+
 class MiraiGLBViewer {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private orbit: OrbitControls;
   private loader: GLTFLoader;
 
+  private studioRig: THREE.Group;
+  private sunLight: THREE.DirectionalLight;
+  private shadowGround: THREE.Mesh;
+  private metadataLightsGroup: THREE.Group;
   private currentRoot: THREE.Object3D | null = null;
+
   private navMode: NavMode = 'orbit';
   private walkSpeed = 3.0;
   private keys = new Set<string>();
@@ -74,7 +105,7 @@ class MiraiGLBViewer {
 
     // Scene & Environment
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x11151d);
+    this.scene.background = new THREE.Color(0x0f131b);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -86,11 +117,49 @@ class MiraiGLBViewer {
     this.camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 1000);
     this.camera.position.set(4.5, 2.2, 5.5);
 
+    // Post-Processing (Selective Bloom + Tone Mapping Output)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.28, // strength
+      0.45, // radius
+      0.92  // threshold (apenas luzes/emissivos fortes brilham)
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    // Studio Light Rig + Ground Shadow Catcher
+    this.studioRig = new THREE.Group();
+    this.sunLight = new THREE.DirectionalLight(0xfff7ed, 1.6);
+    this.sunLight.position.set(8, 12, 8);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.02;
+    this.studioRig.add(this.sunLight);
+    this.studioRig.add(this.sunLight.target);
+
+    const hemiLight = new THREE.HemisphereLight(0xe2ecff, 0x1c2230, 0.55);
+    this.studioRig.add(hemiLight);
+
+    this.shadowGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(200, 200),
+      new THREE.ShadowMaterial({ opacity: 0.35 })
+    );
+    this.shadowGround.rotation.x = -Math.PI / 2;
+    this.shadowGround.receiveShadow = true;
+    this.studioRig.add(this.shadowGround);
+    this.scene.add(this.studioRig);
+
+    this.metadataLightsGroup = new THREE.Group();
+    this.scene.add(this.metadataLightsGroup);
+
     // OrbitControls
     this.orbit = new OrbitControls(this.camera, this.renderer.domElement);
     this.orbit.enableDamping = true;
     this.orbit.dampingFactor = 0.06;
-    this.orbit.maxDistance = 200;
+    this.orbit.maxDistance = 300;
     this.orbit.target.set(0, 1.3, 0);
 
     // GLTF + Draco Loader
@@ -102,7 +171,6 @@ class MiraiGLBViewer {
     this.bindEvents();
     this.bindUI();
 
-    // Load model from URL param (?model=...) or show architectural demo room
     const params = new URLSearchParams(window.location.search);
     const modelUrl = params.get('model');
     if (modelUrl) {
@@ -118,14 +186,12 @@ class MiraiGLBViewer {
     const group = new THREE.Group();
     group.name = 'DemoRoom';
 
-    // Floor
     const floorMat = new THREE.MeshStandardMaterial({ color: 0x2b303a, roughness: 0.45, metalness: 0.05 });
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     group.add(floor);
 
-    // Back & Side Walls
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xd8dce3, roughness: 0.85, metalness: 0.0 });
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(10, 3.6, 0.2), wallMat);
     backWall.position.set(0, 1.8, -5);
@@ -137,7 +203,6 @@ class MiraiGLBViewer {
     leftWall.receiveShadow = true;
     group.add(leftWall);
 
-    // Architectural Pedestal + Glass Sculpture
     const plinth = new THREE.Mesh(
       new THREE.BoxGeometry(1.4, 0.9, 1.4),
       new THREE.MeshStandardMaterial({ color: 0x1e2430, roughness: 0.35, metalness: 0.2 })
@@ -160,37 +225,87 @@ class MiraiGLBViewer {
     sculpture.castShadow = true;
     group.add(sculpture);
 
-    // Emissive Lightbox Panel (Mirai360 stand style)
     const lightbox = new THREE.Mesh(
       new THREE.BoxGeometry(2.6, 1.6, 0.08),
       new THREE.MeshStandardMaterial({
         color: 0x1c2838,
         emissive: 0x38bdf8,
-        emissiveIntensity: 0.5,
+        emissiveIntensity: 1.4,
         roughness: 0.3,
       })
     );
     lightbox.position.set(0, 1.9, -4.85);
     group.add(lightbox);
 
-    // Lights
-    const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.2);
-    keyLight.position.set(5, 7, 5);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
-    keyLight.shadow.bias = -0.0005;
-    group.add(keyLight);
-
-    const fillLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.6);
-    group.add(fillLight);
-
-    this.setSceneRoot(group, 'Cena de Demonstração (Arraste um .glb)');
+    this.setSceneRoot(group, 'Cena de Demonstração (Arraste .glb + _metadata.json)');
+    this.fitStudioLightingToObject(group);
     this.viewpoints = [
       { name: 'Vista Geral', position: new THREE.Vector3(4.5, 2.2, 5.5), target: new THREE.Vector3(0, 1.3, -1), fov: 55 },
       { name: 'Altura do Olho (1.65m)', position: new THREE.Vector3(0, 1.65, 3.8), target: new THREE.Vector3(0, 1.5, -1), fov: 60 },
       { name: 'Detalhe Vidro PBR', position: new THREE.Vector3(1.8, 1.75, 0.8), target: new THREE.Vector3(0, 1.5, -1), fov: 45 },
     ];
     this.renderViewpointsUI();
+  }
+
+  private fitStudioLightingToObject(object: THREE.Object3D): void {
+    const box = new THREE.Box3().setFromObject(object);
+    if (box.isEmpty()) return;
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 2);
+
+    this.shadowGround.position.set(center.x, box.min.y - 0.005, center.z);
+    this.sunLight.position.set(center.x + maxDim * 0.9, center.y + maxDim * 1.4, center.z + maxDim * 0.8);
+    this.sunLight.target.position.copy(center);
+    this.sunLight.target.updateMatrixWorld();
+
+    const half = maxDim * 0.85;
+    this.sunLight.shadow.camera.left = -half;
+    this.sunLight.shadow.camera.right = half;
+    this.sunLight.shadow.camera.top = half;
+    this.sunLight.shadow.camera.bottom = -half;
+    this.sunLight.shadow.camera.near = 0.5;
+    this.sunLight.shadow.camera.far = maxDim * 4;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+  }
+
+  private applyMetadataJson(meta: MiraiMetadata): void {
+    // Limpa luzes anteriores
+    while (this.metadataLightsGroup.children.length > 0) {
+      this.metadataLightsGroup.remove(this.metadataLightsGroup.children[0]);
+    }
+
+    // Reconstruir luzes do 3ds Max (Max Z-up cm -> Three.js Y-up m)
+    if (meta.lights && meta.lights.length > 0) {
+      meta.lights.forEach((l) => {
+        const color = new THREE.Color(l.rgb[0] / 255, l.rgb[1] / 255, l.rgb[2] / 255);
+        const intensity = Math.min(Math.max(l.intensity * 0.12, 0.4), 18);
+        const pt = new THREE.PointLight(color, intensity, 18, 1.6);
+        // Conversão Max [x, y, z] -> glTF [x, z, -y] (escala cm -> m se > 50)
+        const scale = Math.max(Math.abs(l.pos[0]), Math.abs(l.pos[1]), Math.abs(l.pos[2])) > 50 ? 0.01 : 1;
+        pt.position.set(l.pos[0] * scale, l.pos[2] * scale, -l.pos[1] * scale);
+        this.metadataLightsGroup.add(pt);
+      });
+    }
+
+    // Reconstruir câmeras do 3ds Max como Viewpoints
+    if (meta.cameras && meta.cameras.length > 0) {
+      meta.cameras.forEach((c) => {
+        const scale = Math.max(Math.abs(c.pos[0]), Math.abs(c.pos[1]), Math.abs(c.pos[2])) > 50 ? 0.01 : 1;
+        this.viewpoints.push({
+          name: c.name,
+          position: new THREE.Vector3(c.pos[0] * scale, c.pos[2] * scale, -c.pos[1] * scale),
+          target: new THREE.Vector3(c.target[0] * scale, c.target[2] * scale, -c.target[1] * scale),
+          fov: c.fov || 55,
+        });
+      });
+      this.renderViewpointsUI();
+    }
+
+    if (this.currentRoot) {
+      this.updateSceneStats(this.currentRoot);
+    }
   }
 
   private setSceneRoot(root: THREE.Object3D, name: string): void {
@@ -227,9 +342,10 @@ class MiraiGLBViewer {
       }
     });
 
+    const jsonLights = this.metadataLightsGroup.children.length;
     this.sceneStatsEl.innerHTML =
       `Malhas: <strong>${meshes}</strong> · Triângulos: <strong>${Math.round(triangles).toLocaleString('pt-BR')}</strong><br/>` +
-      `Materiais com Lightmap: <strong>${lightmapped}</strong>`;
+      `Lightmaps: <strong>${lightmapped}</strong> · Luzes JSON: <strong>${jsonLights}</strong>`;
   }
 
   private loadModelFromUrl(url: string, label: string): void {
@@ -254,24 +370,47 @@ class MiraiGLBViewer {
     );
   }
 
-  private loadModelFromFile(file: File): void {
-    const url = URL.createObjectURL(file);
-    this.showLoading(`Carregando ${file.name}...`);
-    this.loader.load(
-      url,
-      (gltf) => {
-        URL.revokeObjectURL(url);
-        this.onGltfLoaded(gltf.scene, gltf.cameras, file.name);
-        this.hideLoading();
-      },
-      undefined,
-      (err) => {
-        URL.revokeObjectURL(url);
-        console.error('Erro ao carregar GLB:', err);
-        this.hideLoading();
-        alert('Erro ao abrir o arquivo .glb.');
-      }
-    );
+  private loadFiles(files: FileList | File[]): void {
+    const arr = Array.from(files);
+    const glbFile = arr.find((f) => f.name.toLowerCase().endsWith('.glb') || f.name.toLowerCase().endsWith('.gltf'));
+    const jsonFile = arr.find((f) => f.name.toLowerCase().endsWith('.json'));
+
+    if (glbFile) {
+      const url = URL.createObjectURL(glbFile);
+      this.showLoading(`Carregando ${glbFile.name}...`);
+      this.loader.load(
+        url,
+        (gltf) => {
+          URL.revokeObjectURL(url);
+          this.onGltfLoaded(gltf.scene, gltf.cameras, glbFile.name);
+          if (jsonFile) {
+            jsonFile.text().then((txt) => {
+              try {
+                this.applyMetadataJson(JSON.parse(txt) as MiraiMetadata);
+              } catch (e) {
+                console.warn('Erro ao ler metadata JSON:', e);
+              }
+            });
+          }
+          this.hideLoading();
+        },
+        undefined,
+        (err) => {
+          URL.revokeObjectURL(url);
+          console.error('Erro ao carregar GLB:', err);
+          this.hideLoading();
+          alert('Erro ao abrir o arquivo .glb.');
+        }
+      );
+    } else if (jsonFile) {
+      jsonFile.text().then((txt) => {
+        try {
+          this.applyMetadataJson(JSON.parse(txt) as MiraiMetadata);
+        } catch (e) {
+          console.warn('Erro ao ler metadata JSON:', e);
+        }
+      });
+    }
   }
 
   private onGltfLoaded(root: THREE.Group, cameras: THREE.Camera[], label: string): void {
@@ -282,10 +421,14 @@ class MiraiGLBViewer {
       }
     });
 
+    while (this.metadataLightsGroup.children.length > 0) {
+      this.metadataLightsGroup.remove(this.metadataLightsGroup.children[0]);
+    }
+
     this.setSceneRoot(root, label);
+    this.fitStudioLightingToObject(root);
     this.frameObject(root);
 
-    // Extract embedded cameras as Viewpoints
     this.viewpoints = [];
     cameras.forEach((cam, idx) => {
       const worldPos = new THREE.Vector3();
@@ -313,7 +456,7 @@ class MiraiGLBViewer {
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z);
-    const dist = Math.max(maxDim * 1.4, 2.0);
+    const dist = Math.max(maxDim * 1.35, 2.0);
 
     this.camera.position.set(center.x + dist * 0.65, center.y + dist * 0.45, center.z + dist * 0.75);
     this.orbit.target.copy(center);
@@ -377,9 +520,9 @@ class MiraiGLBViewer {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.composer.setSize(window.innerWidth, window.innerHeight);
     });
 
-    // Keyboard controls
     window.addEventListener('keydown', (e) => {
       const key = e.key.toLowerCase();
       this.keys.add(key);
@@ -394,7 +537,6 @@ class MiraiGLBViewer {
       this.keys.delete(e.key.toLowerCase());
     });
 
-    // Mouse look in Walk mode
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', (e) => {
       if (this.navMode === 'walk') {
@@ -422,7 +564,6 @@ class MiraiGLBViewer {
       this.isDraggingLook = false;
     });
 
-    // Drag & Drop .glb
     let dragCounter = 0;
     window.addEventListener('dragenter', (e) => {
       e.preventDefault();
@@ -445,9 +586,8 @@ class MiraiGLBViewer {
       e.preventDefault();
       dragCounter = 0;
       this.dropOverlay.hidden = true;
-      const file = e.dataTransfer?.files?.[0];
-      if (file && (file.name.toLowerCase().endsWith('.glb') || file.name.toLowerCase().endsWith('.gltf'))) {
-        this.loadModelFromFile(file);
+      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        this.loadFiles(e.dataTransfer.files);
       }
     });
   }
@@ -459,8 +599,9 @@ class MiraiGLBViewer {
     const fileInput = document.getElementById('file-input') as HTMLInputElement;
     document.getElementById('btn-open-file')!.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
-      const file = fileInput.files?.[0];
-      if (file) this.loadModelFromFile(file);
+      if (fileInput.files && fileInput.files.length > 0) {
+        this.loadFiles(fileInput.files);
+      }
       fileInput.value = '';
     });
 
@@ -476,7 +617,6 @@ class MiraiGLBViewer {
 
     document.getElementById('btn-fullscreen')!.addEventListener('click', () => this.toggleFullscreen());
 
-    // Visual controls
     const toneSelect = document.getElementById('ctrl-tonemapping') as HTMLSelectElement;
     toneSelect.addEventListener('change', () => {
       const map: Record<string, THREE.ToneMapping> = {
@@ -521,6 +661,22 @@ class MiraiGLBViewer {
           });
         }
       });
+    });
+
+    const bloomSlider = document.getElementById('ctrl-bloom') as HTMLInputElement;
+    const bloomVal = document.getElementById('val-bloom')!;
+    bloomSlider.addEventListener('input', () => {
+      const v = parseFloat(bloomSlider.value);
+      this.bloomPass.strength = v;
+      bloomVal.textContent = v.toFixed(2);
+    });
+
+    const sunSlider = document.getElementById('ctrl-sun') as HTMLInputElement;
+    const sunVal = document.getElementById('val-sun')!;
+    sunSlider.addEventListener('input', () => {
+      const v = parseFloat(sunSlider.value);
+      this.sunLight.intensity = v;
+      sunVal.textContent = v.toFixed(2);
     });
 
     const speedSlider = document.getElementById('ctrl-speed') as HTMLInputElement;
@@ -577,7 +733,7 @@ class MiraiGLBViewer {
     if (!this.activeTransition) return;
 
     this.activeTransition.progress = Math.min(1, this.activeTransition.progress + dt * 1.8);
-    const t = 1 - Math.pow(1 - this.activeTransition.progress, 3); // easeOutCubic
+    const t = 1 - Math.pow(1 - this.activeTransition.progress, 3);
 
     this.camera.position.lerpVectors(this.activeTransition.startPos, this.activeTransition.endPos, t);
     this.orbit.target.lerpVectors(this.activeTransition.startTarget, this.activeTransition.endTarget, t);
@@ -602,7 +758,7 @@ class MiraiGLBViewer {
       this.orbit.update();
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render();
   };
 }
 

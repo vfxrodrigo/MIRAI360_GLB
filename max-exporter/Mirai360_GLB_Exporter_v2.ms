@@ -176,8 +176,8 @@ RECURSOS CONSOLIDADOS v2.0.0:
             local resolved = srcPath
             if not (doesFileExist resolved) do
             (
-                local mapped = mapPaths.getFullFilePath (filenameFromPath srcPath)
-                if mapped != undefined and (doesFileExist mapped) then resolved = mapped
+                local mappedPath = mapPaths.getFullFilePath (filenameFromPath srcPath)
+                if mappedPath != undefined and (doesFileExist mappedPath) then resolved = mappedPath
             )
             if not (doesFileExist resolved) do return undefined
 
@@ -325,17 +325,44 @@ RECURSOS CONSOLIDADOS v2.0.0:
             if diffMap != undefined do
                 gMat.baseColorMap = ResolveTexmapToBitmap diffMap texDir (aliasName + "_base") reuseCache:reuseCache allowBake:allowBake
 
-            -- Roughness / Glossiness (com inversão automática)
+            -- Roughness / Glossiness (valor + mapa)
             if isProperty origMat #baseRoughness then gMat.roughness = origMat.baseRoughness
             else if isProperty origMat #reflectGlossiness then gMat.roughness = InvertGloss origMat.reflectGlossiness
             else if isProperty origMat #reflection_glossiness then gMat.roughness = InvertGloss origMat.reflection_glossiness
             else gMat.roughness = 0.5
 
-            -- Metalness
+            local roughMap = undefined
+            if isProperty origMat #baseRoughnessTexmap then roughMap = origMat.baseRoughnessTexmap
+            else if isProperty origMat #texmapReflectGlossiness then roughMap = origMat.texmapReflectGlossiness
+            else if isProperty origMat #texmap_reflectionGlossiness then roughMap = origMat.texmap_reflectionGlossiness
+            if roughMap != undefined and isProperty gMat #roughnessMap do
+                gMat.roughnessMap = ResolveTexmapToBitmap roughMap texDir (aliasName + "_rough") reuseCache:reuseCache allowBake:allowBake
+
+            -- Metalness (valor + mapa)
             if isProperty origMat #metalnessMode then
                 gMat.metalness = if origMat.metalnessMode == 1 then 1.0 else 0.0
             else if isProperty origMat #reflection_metalness then
                 gMat.metalness = origMat.reflection_metalness
+
+            local metalMap = undefined
+            if isProperty origMat #metalnessTexmap then metalMap = origMat.metalnessTexmap
+            else if isProperty origMat #texmap_metalness then metalMap = origMat.texmap_metalness
+            if metalMap != undefined and isProperty gMat #metalnessMap do
+                gMat.metalnessMap = ResolveTexmapToBitmap metalMap texDir (aliasName + "_metal") reuseCache:reuseCache allowBake:allowBake
+
+            -- Normal / Bump Map
+            local bumpMap = undefined
+            if isProperty origMat #baseBumpTexmap then bumpMap = origMat.baseBumpTexmap
+            else if isProperty origMat #texmapBump then bumpMap = origMat.texmapBump
+            else if isProperty origMat #texmap_bump then bumpMap = origMat.texmap_bump
+            if bumpMap != undefined and isProperty gMat #normalMap do
+            (
+                -- Se for CoronaNormal / VRayNormalMap, extrai o mapa interno se existir
+                local innerNormal = bumpMap
+                if isProperty bumpMap #normalMap and bumpMap.normalMap != undefined then innerNormal = bumpMap.normalMap
+                else if isProperty bumpMap #normal_map and bumpMap.normal_map != undefined then innerNormal = bumpMap.normal_map
+                gMat.normalMap = ResolveTexmapToBitmap innerNormal texDir (aliasName + "_normal") reuseCache:reuseCache allowBake:allowBake
+            )
 
             -- Vidro (Transmission PBR)
             if allowGlass do

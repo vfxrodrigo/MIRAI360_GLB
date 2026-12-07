@@ -63,6 +63,9 @@ class MiraiGLBViewer {
   private pathTracer: WebGLPathTracer;
   private pathTracerEnabled = false;
   private pathTracerDirty = true;
+  private denoiseScene: THREE.Scene;
+  private denoiseCam: THREE.OrthographicCamera;
+  private denoiseMat: THREE.ShaderMaterial;
   private pmremEnvTex: THREE.Texture | null = null;
   private ptEnvTex: GradientEquirectTexture;
   private bloomLayer = new THREE.Layers();
@@ -238,11 +241,77 @@ class MiraiGLBViewer {
     this.finalComposer.addPass(this.mixPass);
     this.finalComposer.addPass(new OutputPass());
 
-    // GPU Path Tracer sob demanda (three-gpu-pathtracer)
+    // GPU Path Tracer sob demanda (three-gpu-pathtracer) otimizado para interatividade
     this.pathTracer = new WebGLPathTracer(this.renderer);
-    this.pathTracer.bounces = 4;
+    this.pathTracer.bounces = 3;
     this.pathTracer.renderScale = 1.0;
+    this.pathTracer.dynamicLowRes = true;
+    this.pathTracer.lowResScale = 0.5;
+    this.pathTracer.renderDelay = 0;
+    this.pathTracer.filterGlossyFactor = 0.5;
     this.pathTracer.multipleImportanceSampling = true;
+    this.pathTracer.renderToCanvas = false;
+
+    // Edge-Aware Bilateral Denoiser em tempo real para o Path Tracer
+    this.denoiseScene = new THREE.Scene();
+    this.denoiseCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.denoiseMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: null },
+        uResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+        uStrength: { value: 0.75 },
+        uSamples: { value: 1.0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uResolution;
+        uniform float uStrength;
+        uniform float uSamples;
+        varying vec2 vUv;
+
+        void main() {
+          vec4 center = texture2D(tDiffuse, vUv);
+          // Reduz automaticamente o denoiser conforme os samples convergem (mantendo nitidez final)
+          float adaptive = uStrength * clamp(1.0 - (uSamples - 12.0) / 90.0, 0.15, 1.0);
+          if (adaptive <= 0.01) {
+            gl_FragColor = center;
+            return;
+          }
+
+          vec2 texel = 1.0 / uResolution;
+          float sigmaColor = 0.18 * (0.4 + adaptive);
+          vec3 sum = center.rgb;
+          float wSum = 1.0;
+
+          for (int x = -2; x <= 2; x++) {
+            for (int y = -2; y <= 2; y++) {
+              if (x == 0 && y == 0) continue;
+              vec2 off = vec2(float(x), float(y)) * texel * 1.35;
+              vec3 sampleCol = texture2D(tDiffuse, vUv + off).rgb;
+              float distSq = float(x * x + y * y);
+              float wSpatial = exp(-distSq / 4.5);
+              vec3 diff = sampleCol - center.rgb;
+              float colorDistSq = dot(diff, diff);
+              float wColor = exp(-colorDistSq / (2.0 * sigmaColor * sigmaColor));
+              float w = wSpatial * wColor;
+              sum += sampleCol * w;
+              wSum += w;
+            }
+          }
+
+          vec3 denoised = sum / wSum;
+          gl_FragColor = vec4(mix(center.rgb, denoised, adaptive), center.a);
+        }
+      `,
+    });
+    this.denoiseScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.denoiseMat));
 
     // Studio Light Rig + Ground Shadow Catcher
     this.studioRig = new THREE.Group();
@@ -837,6 +906,8 @@ class MiraiGLBViewer {
       this.bloomComposer.setSize(window.innerWidth, window.innerHeight);
       this.finalComposer.setSize(window.innerWidth, window.innerHeight);
       this.mixPass.material.uniforms.uAspect.value = window.innerWidth / window.innerHeight;
+      this.denoiseMat.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+      if (this.pathTracerEnabled) this.pathTracer.updateCamera();
     });
 
     window.addEventListener('keydown', (e) => {
@@ -1014,6 +1085,14 @@ class MiraiGLBViewer {
       aoVal.textContent = v.toFixed(2);
     });
 
+    const denoiseSlider = document.getElementById('ctrl-denoise') as HTMLInputElement;
+    const denoiseVal = document.getElementById('val-denoise')!;
+    denoiseSlider.addEventListener('input', () => {
+      const v = parseFloat(denoiseSlider.value);
+      this.denoiseMat.uniforms.uStrength.value = v;
+      denoiseVal.textContent = v.toFixed(2);
+    });
+
     const sunSlider = document.getElementById('ctrl-sun') as HTMLInputElement;
     const sunVal = document.getElementById('val-sun')!;
     sunSlider.addEventListener('input', () => {
@@ -1130,7 +1209,19 @@ class MiraiGLBViewer {
 
     if (this.pathTracerEnabled && !this.pathTracerDirty) {
       this.pathTracer.renderSample();
-      this.ptSamplesEl.textContent = String(Math.floor(this.pathTracer.samples));
+      const samples = Math.floor(this.pathTracer.samples);
+      this.ptSamplesEl.textContent = String(samples);
+
+      // Aplica o Denoiser bilateral em tempo real sobre a saída do Path Tracer
+      const ptTarget = (this.pathTracer as unknown as { _pathTracer?: { target?: THREE.WebGLRenderTarget } })._pathTracer?.target;
+      if (ptTarget?.texture) {
+        this.denoiseMat.uniforms.tDiffuse.value = ptTarget.texture;
+        this.denoiseMat.uniforms.uSamples.value = Math.max(1, samples);
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.denoiseScene, this.denoiseCam);
+      } else {
+        this.pathTracer.renderToCanvas = true;
+      }
     } else {
       this.renderSelectiveBloom();
     }

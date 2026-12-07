@@ -184,26 +184,32 @@ async function initWebGPUViewer() {
   const scenePassNormal = scenePass.getTextureNode('normal');
   const scenePassEmissive = scenePass.getTextureNode('emissive');
 
-  // 1. Multi-Scale GTAO (3 camadas simultâneas: 1-15cm, 15-35cm, 35-80cm) + Denoiser espacial
+  // 1. Multi-Scale GTAO (4 camadas simultâneas: 1-15cm, 15-35cm, 35-80cm, 80-160cm) com +25% qualidade (16 samples/camada)
   const gtao1 = gtao(scenePassDepth, scenePassNormal, camera);
-  gtao1.samples.value = 12;
+  gtao1.samples.value = 16;
   gtao1.radius.value = 0.08; // Layer 1: 1-15 cm (contato fino)
 
   const gtao2 = gtao(scenePassDepth, scenePassNormal, camera);
-  gtao2.samples.value = 12;
+  gtao2.samples.value = 16;
   gtao2.radius.value = 0.25; // Layer 2: 15-35 cm (mobiliário)
 
   const gtao3 = gtao(scenePassDepth, scenePassNormal, camera);
-  gtao3.samples.value = 12;
+  gtao3.samples.value = 16;
   gtao3.radius.value = 0.60; // Layer 3: 35-80 cm (quinas e volume amplo)
 
-  const ao1Int = uniform(1.55);
-  const ao2Int = uniform(1.30);
-  const ao3Int = uniform(1.05);
+  const gtao4 = gtao(scenePassDepth, scenePassNormal, camera);
+  gtao4.samples.value = 16;
+  gtao4.radius.value = 1.20; // Layer 4: 80-160 cm (profundidade geral do ambiente)
+
+  const ao1Int = uniform(1.85);
+  const ao2Int = uniform(1.55);
+  const ao3Int = uniform(1.25);
+  const ao4Int = uniform(1.00);
 
   const combinedAO = (gtao1.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao1Int)
     .mul((gtao2.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao2Int))
-    .mul((gtao3.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao3Int));
+    .mul((gtao3.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao3Int))
+    .mul((gtao4.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao4Int));
 
   const denoisedAO = denoise(vec4(combinedAO, combinedAO, combinedAO, 1.0), scenePassDepth, scenePassNormal, camera);
   denoisedAO.radius.value = 6;
@@ -680,6 +686,7 @@ async function initWebGPUViewer() {
   bindRange('ctrl-ao1', 'val-ao1', (v) => (ao1Int.value = v));
   bindRange('ctrl-ao2', 'val-ao2', (v) => (ao2Int.value = v));
   bindRange('ctrl-ao3', 'val-ao3', (v) => (ao3Int.value = v));
+  bindRange('ctrl-ao4', 'val-ao4', (v) => (ao4Int.value = v));
   bindRange('ctrl-exposure', 'val-exposure', (v) => (renderer.toneMappingExposure = v));
   bindRange('ctrl-env', 'val-env', (v) => (scene.environmentIntensity = v));
   bindRange('ctrl-sun', 'val-sun', (v) => (sunLight.intensity = v));

@@ -461,12 +461,16 @@ RECURSOS CONSOLIDADOS v2.0.0:
             local f = createFile jsonPath
             if f == undefined then return false
 
-            format "{\n  \"generator\": \"Mirai360_GLB_Exporter_v2\",\n  \"lights\": [\n" to:f
+            -- Conversão exata das unidades do sistema do 3ds Max para metros (padrão glTF)
+            local toMeters = 1.0
+            try (toMeters = 1.0 / (units.decodeValue "1m")) catch (toMeters = 0.01)
+
+            format "{\n  \"generator\": \"Mirai360_GLB_Exporter_v2\",\n  \"units\": \"meters\",\n  \"lights\": [\n" to:f
             local lightCount = 0
             for n in targetNodes where (superClassOf n == light) do
             (
                 local h = SafeGetHandle n
-                local pos = n.transform.pos
+                local pos = n.transform.pos * toMeters
                 local c = color 255 255 255
                 if isProperty n #colorMode and n.colorMode == 1 and isProperty n #blackbodyTemp then
                     c = KelvinToRGB n.blackbodyTemp
@@ -479,12 +483,17 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 if isProperty n #intensity then inten = n.intensity
                 else if isProperty n #multiplier then inten = n.multiplier
 
+                -- Verifica se a luz é visível diretamente na câmera (Corona: visibleDirectly / V-Ray: not invisible)
+                local isVisible = true
+                if isProperty n #visibleDirectly then isVisible = (n.visibleDirectly == true)
+                else if isProperty n #invisible then isVisible = (n.invisible == false)
+
                 local lSize = 0.15
-                if isProperty n #width and isProperty n #height then lSize = amax 0.05 ((n.width + n.height) * 0.5)
-                else if isProperty n #radius then lSize = amax 0.05 n.radius
+                if isProperty n #width and isProperty n #height then lSize = amax 0.04 (((n.width + n.height) * 0.5) * toMeters)
+                else if isProperty n #radius then lSize = amax 0.04 (n.radius * toMeters)
 
                 if lightCount > 0 do format ",\n" to:f
-                format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %, \"size\": %, \"bloom\": true}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten lSize to:f
+                format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %, \"size\": %, \"visible\": %, \"bloom\": %}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten lSize isVisible isVisible to:f
                 lightCount += 1
             )
 
@@ -500,10 +509,10 @@ RECURSOS CONSOLIDADOS v2.0.0:
             for n in targetNodes where (superClassOf n == camera) do
             (
                 local h = SafeGetHandle n
-                local pos = n.transform.pos
+                local pos = n.transform.pos * toMeters
                 local fovVal = if isProperty n #fov then n.fov else 55.0
                 local hasTarget = (n.target != undefined)
-                local tPos = if hasTarget then n.target.transform.pos else (pos + (-n.transform.row3 * 3.0))
+                local tPos = if hasTarget then (n.target.transform.pos * toMeters) else (pos + (-n.transform.row3 * 3.0))
 
                 if camCount > 0 do format ",\n" to:f
                 format "    {\"handle\": %, \"name\": \"%\", \"pos\": [%, %, %], \"target\": [%, %, %], \"fov\": %, \"freeCamera\": %}" h (SanitizeName n.name) pos.x pos.y pos.z tPos.x tPos.y tPos.z fovVal (not hasTarget) to:f

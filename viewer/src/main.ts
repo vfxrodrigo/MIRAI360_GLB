@@ -23,6 +23,7 @@ interface Viewpoint {
 
 interface MiraiMetadata {
   generator?: string;
+  units?: string;
   lights?: Array<{
     handle: number;
     name: string;
@@ -31,6 +32,7 @@ interface MiraiMetadata {
     rgb: [number, number, number];
     intensity: number;
     size?: number;
+    visible?: boolean;
     bloom?: boolean;
   }>;
   emissiveMaterials?: string[];
@@ -326,20 +328,28 @@ class MiraiGLBViewer {
     }
 
     // 1. Reconstruir luzes exportadas do 3ds Max + emissor visual com Bloom seletivo (BLOOM_LAYER)
+    const alreadyMeters = meta.units === 'meters';
     if (meta.lights && meta.lights.length > 0) {
       meta.lights.forEach((l) => {
         const color = new THREE.Color(l.rgb[0] / 255, l.rgb[1] / 255, l.rgb[2] / 255);
-        const scale = Math.max(Math.abs(l.pos[0]), Math.abs(l.pos[1]), Math.abs(l.pos[2])) > 50 ? 0.01 : 1;
+        const scale = alreadyMeters
+          ? 1.0
+          : Math.max(Math.abs(l.pos[0]), Math.abs(l.pos[1]), Math.abs(l.pos[2])) > 50
+            ? 0.01
+            : 1.0;
+        // Conversão 3ds Max (Z-up) -> glTF/Three.js (Y-up): [x, z, -y]
         const pos = new THREE.Vector3(l.pos[0] * scale, l.pos[2] * scale, -l.pos[1] * scale);
 
+        // A luz SEMPRE ilumina o ambiente (mesmo com visibilidade direta desligada no Max)
         const intensity = Math.min(Math.max(l.intensity * 0.08, 0.3), 12);
         const pt = new THREE.PointLight(color, intensity, 16, 1.8);
         pt.position.copy(pos);
         this.metadataLightsGroup.add(pt);
 
-        // Emissor visual que recebe o Bloom seletivo (somente se bloom !== false)
-        if (l.bloom !== false) {
-          const radius = Math.min(Math.max((l.size ?? 0.12) * scale * 0.35, 0.04), 0.22);
+        // Emissor visual + Bloom SOMENTE se a luz estiver visível diretamente (visible !== false && bloom !== false)
+        const showGlow = l.visible !== false && l.bloom !== false;
+        if (showGlow) {
+          const radius = Math.min(Math.max((l.size ?? 0.12) * scale * 0.35, 0.03), 0.18);
           const bulb = new THREE.Mesh(
             new THREE.SphereGeometry(radius, 12, 12),
             new THREE.MeshBasicMaterial({ color })
@@ -368,7 +378,11 @@ class MiraiGLBViewer {
     // 3. Reconstruir câmeras do 3ds Max como Viewpoints
     if (meta.cameras && meta.cameras.length > 0) {
       meta.cameras.forEach((c) => {
-        const scale = Math.max(Math.abs(c.pos[0]), Math.abs(c.pos[1]), Math.abs(c.pos[2])) > 50 ? 0.01 : 1;
+        const scale = alreadyMeters
+          ? 1.0
+          : Math.max(Math.abs(c.pos[0]), Math.abs(c.pos[1]), Math.abs(c.pos[2])) > 50
+            ? 0.01
+            : 1.0;
         this.viewpoints.push({
           name: c.name,
           position: new THREE.Vector3(c.pos[0] * scale, c.pos[2] * scale, -c.pos[1] * scale),

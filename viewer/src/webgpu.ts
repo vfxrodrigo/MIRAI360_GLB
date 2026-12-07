@@ -184,22 +184,22 @@ async function initWebGPUViewer() {
   const scenePassNormal = scenePass.getTextureNode('normal');
   const scenePassEmissive = scenePass.getTextureNode('emissive');
 
-  // 1. Multi-Scale GTAO (3 camadas simultâneas: 5-15cm, 15-30cm, 30-70cm) + Denoiser espacial
+  // 1. Multi-Scale GTAO (3 camadas simultâneas: 1-15cm, 15-35cm, 35-80cm) + Denoiser espacial
   const gtao1 = gtao(scenePassDepth, scenePassNormal, camera);
   gtao1.samples.value = 12;
-  gtao1.radius.value = 0.10; // Layer 1: 5-15 cm (contato fino)
+  gtao1.radius.value = 0.08; // Layer 1: 1-15 cm (contato fino)
 
   const gtao2 = gtao(scenePassDepth, scenePassNormal, camera);
   gtao2.samples.value = 12;
-  gtao2.radius.value = 0.25; // Layer 2: 15-30 cm (mobiliário)
+  gtao2.radius.value = 0.25; // Layer 2: 15-35 cm (mobiliário)
 
   const gtao3 = gtao(scenePassDepth, scenePassNormal, camera);
   gtao3.samples.value = 12;
-  gtao3.radius.value = 0.55; // Layer 3: 30-70 cm (quinas e volume amplo)
+  gtao3.radius.value = 0.60; // Layer 3: 35-80 cm (quinas e volume amplo)
 
-  const ao1Int = uniform(1.2);
-  const ao2Int = uniform(1.0);
-  const ao3Int = uniform(0.8);
+  const ao1Int = uniform(1.55);
+  const ao2Int = uniform(1.30);
+  const ao3Int = uniform(1.05);
 
   const combinedAO = (gtao1.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao1Int)
     .mul((gtao2.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao2Int))
@@ -302,7 +302,7 @@ async function initWebGPUViewer() {
       reflectivity: 1.0,
       envMapIntensity: 3.0,
       side: THREE.DoubleSide,
-      depthWrite: false,
+      depthWrite: true, // Evita herdar o AO escuro dos objetos abaixo do vidro!
     });
 
     const nativeChrome = new THREE.MeshPhysicalMaterial({

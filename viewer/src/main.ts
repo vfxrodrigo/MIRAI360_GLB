@@ -8,6 +8,9 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+// @ts-expect-error n8ao ships JS without full TS declarations
+import { N8AOPass } from 'n8ao';
+import { WebGLPathTracer } from 'three-gpu-pathtracer';
 import './style.css';
 
 type NavMode = 'orbit' | 'walk';
@@ -55,7 +58,11 @@ class MiraiGLBViewer {
   private bloomComposer: EffectComposer;
   private finalComposer: EffectComposer;
   private bloomPass: UnrealBloomPass;
+  private aoPass: N8AOPass;
   private mixPass: ShaderPass;
+  private pathTracer: WebGLPathTracer;
+  private pathTracerEnabled = false;
+  private pathTracerDirty = true;
   private bloomLayer = new THREE.Layers();
   private darkMaterial = new THREE.MeshBasicMaterial({ color: 0x000000 });
   private savedMaterials = new Map<string, THREE.Material | THREE.Material[]>();
@@ -106,6 +113,9 @@ class MiraiGLBViewer {
   private btnOrbit = document.getElementById('btn-mode-orbit')!;
   private btnWalk = document.getElementById('btn-mode-walk')!;
   private btnSettings = document.getElementById('btn-toggle-settings')!;
+  private btnPathTracer = document.getElementById('btn-pathtracer')!;
+  private ptBadge = document.getElementById('pt-badge')!;
+  private ptSamplesEl = document.getElementById('pt-samples')!;
 
   constructor() {
     this.container = document.getElementById('canvas-container')!;
@@ -208,10 +218,23 @@ class MiraiGLBViewer {
     );
     this.mixPass.needsSwap = true;
 
+    this.aoPass = new N8AOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
+    this.aoPass.configuration.aoRadius = 1.2;
+    this.aoPass.configuration.distanceFalloff = 1.0;
+    this.aoPass.configuration.intensity = 1.8;
+    this.aoPass.configuration.halfRes = false;
+
     this.finalComposer = new EffectComposer(this.renderer);
     this.finalComposer.addPass(renderScene);
+    this.finalComposer.addPass(this.aoPass);
     this.finalComposer.addPass(this.mixPass);
     this.finalComposer.addPass(new OutputPass());
+
+    // GPU Path Tracer sob demanda (three-gpu-pathtracer)
+    this.pathTracer = new WebGLPathTracer(this.renderer);
+    this.pathTracer.bounces = 4;
+    this.pathTracer.renderScale = 1.0;
+    this.pathTracer.multipleImportanceSampling = true;
 
     // Studio Light Rig + Ground Shadow Catcher
     this.studioRig = new THREE.Group();
@@ -245,6 +268,9 @@ class MiraiGLBViewer {
     this.orbit.dampingFactor = 0.06;
     this.orbit.maxDistance = 300;
     this.orbit.target.set(0, 1.3, 0);
+    this.orbit.addEventListener('change', () => {
+      if (this.pathTracerEnabled) this.pathTracer.updateCamera();
+    });
 
     // GLTF + Draco Loader
     this.loader = new GLTFLoader();
@@ -446,7 +472,38 @@ class MiraiGLBViewer {
     this.currentRoot = root;
     this.scene.add(root);
     this.sceneNameEl.textContent = name;
+    this.pathTracerDirty = true;
+    if (this.pathTracerEnabled) this.setPathTracerEnabled(false);
     this.updateSceneStats(root);
+  }
+
+  private setPathTracerEnabled(enabled: boolean): void {
+    this.pathTracerEnabled = enabled;
+    this.btnPathTracer.classList.toggle('active', enabled);
+    this.ptBadge.hidden = !enabled;
+
+    if (enabled) {
+      if (this.pathTracerDirty) {
+        this.showLoading('Preparando cena para Render GPU (Path Tracer)...');
+        // Dá 1 frame para o overlay de loading aparecer antes de compilar BVH
+        requestAnimationFrame(() => {
+          try {
+            this.pathTracer.setScene(this.scene, this.camera);
+            this.pathTracerDirty = false;
+          } catch (e) {
+            console.error('Erro ao inicializar Path Tracer:', e);
+            this.pathTracerEnabled = false;
+            this.btnPathTracer.classList.remove('active');
+            this.ptBadge.hidden = true;
+            alert('Não foi possível iniciar o Path Tracer GPU nesta cena. Veja o console.');
+          } finally {
+            this.hideLoading();
+          }
+        });
+      } else {
+        this.pathTracer.updateCamera();
+      }
+    }
   }
 
   private updateSceneStats(root: THREE.Object3D): void {
@@ -837,6 +894,7 @@ class MiraiGLBViewer {
   private bindUI(): void {
     this.btnOrbit.addEventListener('click', () => this.setNavMode('orbit'));
     this.btnWalk.addEventListener('click', () => this.setNavMode('walk'));
+    this.btnPathTracer.addEventListener('click', () => this.setPathTracerEnabled(!this.pathTracerEnabled));
 
     const fileInput = document.getElementById('file-input') as HTMLInputElement;
     document.getElementById('btn-open-file')!.addEventListener('click', () => fileInput.click());
@@ -929,6 +987,14 @@ class MiraiGLBViewer {
       const v = parseInt(streakSlider.value, 10);
       this.mixPass.material.uniforms.uStreakCount.value = v;
       streakVal.textContent = String(v);
+    });
+
+    const aoSlider = document.getElementById('ctrl-ao') as HTMLInputElement;
+    const aoVal = document.getElementById('val-ao')!;
+    aoSlider.addEventListener('input', () => {
+      const v = parseFloat(aoSlider.value);
+      this.aoPass.configuration.intensity = v;
+      aoVal.textContent = v.toFixed(2);
     });
 
     const sunSlider = document.getElementById('ctrl-sun') as HTMLInputElement;
@@ -1045,7 +1111,12 @@ class MiraiGLBViewer {
       this.orbit.update();
     }
 
-    this.renderSelectiveBloom();
+    if (this.pathTracerEnabled && !this.pathTracerDirty) {
+      this.pathTracer.renderSample();
+      this.ptSamplesEl.textContent = String(Math.floor(this.pathTracer.samples));
+    } else {
+      this.renderSelectiveBloom();
+    }
   };
 }
 

@@ -23,6 +23,10 @@
         Caminhar
       </button>
       <div class="divider"></div>
+      <button id="btn-pathtracer" class="tool-btn" title="Ativar/Desativar Render Fotorrealista GPU (Path Tracer)">
+        Render GPU
+      </button>
+      <div class="divider"></div>
       <button id="btn-open-file" class="tool-btn" title="Abrir arquivo .glb / .gltf">
         Abrir GLB
       </button>
@@ -89,8 +93,13 @@
       </label>
 
       <label class="control-row">
-        <span>Luz Estúdio <strong id="val-sun">1.60</strong></span>
-        <input id="ctrl-sun" type="range" min="0" max="4.0" step="0.1" value="1.6" />
+        <span>Contato N8AO <strong id="val-ao">1.80</strong></span>
+        <input id="ctrl-ao" type="range" min="0" max="5.0" step="0.1" value="1.8" />
+      </label>
+
+      <label class="control-row">
+        <span>Luz Estúdio <strong id="val-sun">1.40</strong></span>
+        <input id="ctrl-sun" type="range" min="0" max="4.0" step="0.1" value="1.4" />
       </label>
 
       <label class="control-row">
@@ -104,6 +113,11 @@
     <!-- Walk Mode Hint -->
     <div id="walk-hint" class="walk-hint" hidden>
       Use <strong>W A S D</strong> para andar · <strong>Arraste o mouse</strong> para olhar · <strong>Q / E</strong> subir/descer
+    </div>
+
+    <!-- Path Tracer Status Badge -->
+    <div id="pt-badge" class="walk-hint" hidden>
+      Render GPU (Path Tracer) · <strong id="pt-samples">0</strong> samples
     </div>
 
     <!-- Drag & Drop Overlay -->

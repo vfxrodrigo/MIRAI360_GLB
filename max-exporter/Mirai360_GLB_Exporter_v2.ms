@@ -318,8 +318,8 @@ RECURSOS CONSOLIDADOS v2.0.0:
             -- ================================================================
             -- TRADUÇÃO FÍSICA CORONA (Legacy & Physical) / V-RAY -> glTF PBR
             -- ================================================================
-            local isCoronaLegacy = (findString clsName "coronamtl" != undefined)
-            local isCoronaPhys   = (findString clsName "coronaphysicalmtl" != undefined)
+            local isCoronaLegacy = (findString clsName "coronalegacy" != undefined) or (clsName == "coronamtl")
+            local isCoronaPhys   = (findString clsName "coronaphysical" != undefined)
 
             -- 1. Base Color / Diffuse (respeitando levelDiffuse / baseLevel)
             local baseCol = color 180 180 180
@@ -392,12 +392,15 @@ RECURSOS CONSOLIDADOS v2.0.0:
             if isMetal do roughVal = amax 0.04 (amin roughVal 0.45)
             gMat.roughness = amax 0.04 (amin 0.98 roughVal)
 
-            local roughMap = undefined
-            if isProperty origMat #baseRoughnessTexmap then roughMap = origMat.baseRoughnessTexmap
-            else if isProperty origMat #texmapReflectGlossiness then roughMap = origMat.texmapReflectGlossiness
-            else if isProperty origMat #texmap_reflectionGlossiness then roughMap = origMat.texmap_reflectionGlossiness
-            if roughMap != undefined and isProperty gMat #roughnessMap do
-                gMat.roughnessMap = ResolveTexmapToBitmap roughMap texDir (aliasName + "_rough") reuseCache:reuseCache allowBake:allowBake
+            -- Só aplica roughnessMap nativo (CoronaPhysical baseRoughnessTexmap) quando o material NÃO é 100% fosco
+            -- (Evita aplicar mapa de Glossiness invertido do CoronaLegacy que transforma carpete em espelho!)
+            if (not isCoronaLegacy) and roughVal < 0.92 do
+            (
+                local roughMap = undefined
+                if isProperty origMat #baseRoughnessTexmap then roughMap = origMat.baseRoughnessTexmap
+                if roughMap != undefined and isProperty gMat #roughnessMap do
+                    gMat.roughnessMap = ResolveTexmapToBitmap roughMap texDir (aliasName + "_rough") reuseCache:reuseCache allowBake:allowBake
+            )
 
             -- Mapa de Metalness
             local metalMap = undefined

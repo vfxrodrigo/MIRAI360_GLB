@@ -1,72 +1,97 @@
 ---
 name: max-to-glb
-description: Pipeline, regras de conversão e referência técnica dos scripts MAXScript (Corona Render e V-Ray) para exportação de cenas 3ds Max para .glb (glTF 2.0) no projeto Mirai360.
+description: Pipeline consolidado, regras de produção (MIRAI360_OMINI + RESOURCE) e referência técnica dos scripts MAXScript (Corona Render e V-Ray) para exportação de cenas 3ds Max para .glb (glTF 2.0) no projeto Mirai360.
 ---
 
-# 3ds Max para GLB — Pipeline e Referência de Scripts (Mirai360)
+# 3ds Max para GLB — Pipeline Consolidado (Mirai360)
 
-Este documento resume o conhecimento técnico extraído dos scripts MAXScript presentes em `RESOURCE/` para conversão de cenas do **Autodesk 3ds Max (2023–2026)** com **Corona Render** e **V-Ray** para arquivos **`.glb` (glTF 2.0)** prontos para visualização web em tempo real (Three.js / WebGL).
+Este documento consolida todo o conhecimento técnico extraído de:
+1. **Scripts GLB em `RESOURCE/`** (`Mirai360_GLB_Exporter.ms`, `CoronaToGLB_StandExhibition.ms`, `JV_CoronaVrayToGLB.ms`, `JV_VrayToGLB_KeepMultiSub.ms`, `JV_ExportSelectedGLB.ms`).
+2. **Lições reais de produção do repositório `MIRAI360_OMINI`** (`LEIA_PRIMEIRO_CONVERTER_1_1.md`, `CONVERTER_1_1_1_CORRECOES.md`, `EXPORTADOR_3.3_PROXIES_SCATTER.md`, `README_Mirai_360_Converter.md`).
+
+O objetivo é servir como especificação definitiva para o novo exportador unificado **3ds Max (2023–2026) → `.glb` (glTF 2.0)** com suporte a **Corona Render**, **V-Ray** e **Lightmap Bake (estilo Shapespark)**.
 
 ---
 
-## 1. Inventário de Scripts de Referência (`RESOURCE/`)
+## 1. Inventário de Referências
 
-| Arquivo | Versão / Autor | Foco Principal |
+### Scripts GLB (`RESOURCE/`)
+| Arquivo | Versão / Autor | Destaques |
 | :--- | :--- | :--- |
-| `Mirai360_GLB_Exporter.ms` | v1.5.0 (Mirai360) | Exportador principal de estandes/arquitetura (Corona + V-Ray). Converte Scatter, Proxies, Multi/Sub-Object, otimiza malhas (ProOptimizer), faz auto-bake de mapas procedurais/crop, sanitiza texturas e exporta `<nome>_metadata.json` (luzes e câmeras). |
-| `CoronaToGLB_StandExhibition.ms` | v3.0 | Conversor não-destrutivo focado em Corona Render com backup/restauração, detecção de vidro físico, cutout de folhagens (`alphaTest`), amostragem de cor média em `CoronaLightMtl` e exportação de `stand_metadata.json` e `lights.json`. |
-| `JV_CoronaVrayToGLB.ms` | v3.0 (James Vella) | Conversão PBR V-Ray 6 / Corona 11 para `glTFMaterial`, repath via Asset Tracker (`ATSOps`), inversão de Glossiness -> Roughness e conversão de formatos não suportados (ex.: `.tif` -> `.jpg`). |
-| `JV_VrayToGLB_KeepMultiSub.ms` | v4.6 (James Vella) | Conversão V-Ray preservando slots de Multi/Sub-Object e busca de mapas por regex no diretório. |
-| `JV_ExportSelectedGLB.ms` | v3.2 (James Vella) | Macro minimalista para exportar cada objeto selecionado como `.glb` individual via `GLTF_Export`. |
+| `Mirai360_GLB_Exporter.ms` | v1.5.0 (Mirai360) | Exportador principal (Corona + V-Ray): Scatter com `TimeValue`, MakeObjectsUnique + Ungroup recursivo, Multi/Sub-Object, ProOptimizer, auto-bake de mapas procedurais/crop, lightboxes calibrados (35%), sanitização de texturas e `<nome>_metadata.json`. |
+| `CoronaToGLB_StandExhibition.ms` | v3.0 | Conversor não-destrutivo Corona: backup/restauração, vidro físico, cutout de folhagens (`alphaTest`), média de cor de bitmap em `CoronaLightMtl`, snapshot temporário de `CoronaProxy`. |
+| `JV_CoronaVrayToGLB.ms` | v3.0 (James Vella) | Conversão PBR V-Ray 6 / Corona 11 → `glTFMaterial`, repath via Asset Tracker (`ATSOps`), inversão Glossiness → Roughness, conversão `.tif` → `.jpg`. |
+| `JV_VrayToGLB_KeepMultiSub.ms` | v4.6 (James Vella) | Preservação de slots Multi/Sub-Object e busca de mapas por regex. |
+| `JV_ExportSelectedGLB.ms` | v3.2 (James Vella) | Exportação em lote via `exportFile ... #noPrompt selectedOnly:true using:GLTF_Export`. |
 
 ---
 
-## 2. Pipeline Recomendado de Exportação (3ds Max -> GLB)
+## 2. Regras Críticas de Produção (Lições do `MIRAI360_OMINI`)
 
-### 2.1 Preparação de Geometria e Cena
-1. **Independência de Grupos e Instâncias:**
-   - Desfazer instâncias nos clones temporários (`InstanceMgr.MakeObjectsUnique #individual`).
-   - Dissolver recursivamente grupos e subgrupos antes de converter malhas e materiais para evitar conflitos de UV e atribuição de materiais.
-2. **Filtro de Guias Não-Renderizáveis:**
-   - Ignorar ou ocultar splines, helpers e planos-guia com `renderable = false`.
-3. **Scatters (Chaos Scatter / Corona Scatter):**
-   - Converter para malha usando `TimeValue` em ticks inteiros (`currentTime as integer`).
-   - Forçar `renderable = true` e `isHidden = false` nas instâncias geradas.
-4. **Proxies (CoronaProxy / VRayProxy):**
-   - Gerar snapshot temporário em Editable Mesh/Poly antes da exportação (e restaurar após exportar se o fluxo for não-destrutivo).
-5. **Otimização de Polígonos (ProOptimizer):**
-   - Aplicar redução automática apenas em malhas acima do limiar configurado (padrão: `20.000` faces), sempre preservando UVs e bordas de materiais:
-     - Pessoas / Vegetação densa: ~15% dos vértices
-     - Mobiliário / Decoração: ~35% dos vértices
-     - Geral equilibrado: ~50% dos vértices
+Estas regras evitam bugs reais já comprovados em cenas grandes de estandes/arquitetura no 3ds Max 2024+:
 
-### 2.2 Conversão de Materiais (`Corona` / `V-Ray` -> `glTFMaterial`)
-O exportador nativo `GLTF_Export` do 3ds Max exige o material nativo `glTFMaterial`:
-- **Multi/Sub-Object Materials:** preservar todos os IDs de face. Preencher slots vazios com um `glTFMaterial` padrão (`Empty_Sub_<i>`) para impedir que o `GLTF_Export` descarte ou reindexe IDs.
-- **Glossiness vs. Roughness:** inverter valores/mapas de Glossiness (`1.0 - v`) ao mapear para `roughness` do `glTFMaterial`.
-- **Vidro (Transmission PBR):** detectar refração/IOR e ativar `transmission` no `glTFMaterial` (evitando sombras opacas escuras).
-- **Folhagens e Recortes:** usar `alphaMode` cutout (`alphaTest`) quando houver mapa de opacidade binário.
-- **Lightboxes, Totens e Telas (`CoronaLightMtl` / Self-Illumination):**
-  - Aplicar a arte/foto no `BaseColor`.
-  - Calibrar a emissão em intensidade suave (~35%) para manter a arte nítida sem estourar para branco sólido com Bloom/Tone Mapping no WebGL.
-- **Mapas Procedurais, Cropping e Composite:**
-  - Fazer auto-bake (`renderMap`) para bitmap antes de atribuir ao `glTFMaterial`, pois o glTF 2.0 só aceita texturas raster (PNG/JPG/WebP).
-- **Sanitização e Localização de Texturas:**
-  - Copiar texturas externas com espaços, acentos ou parênteses para a pasta temporária/de exportação usando apenas `[a-zA-Z0-9_-]` e converter `.tif` para `.jpg`/`.png` para garantir 100% de incorporação no `.glb`.
-
-### 2.3 Metadados Externos (Luzes e Câmeras)
-- **Temperatura de Cor (Kelvin -> RGB):** converter luzes Corona/V-Ray em Kelvin (`1000K–12000K`) via algoritmo físico de Blackbody (Tanner Helland) para RGB.
-- **Arquivo `<nome>_metadata.json`:** exportar posição, direção, tipo (Retângulo/Disco/Ponto/Spot), cor RGB e intensidade das luzes, além das câmeras da cena, para reconstrução fiel no Viewer Web.
-
-### 2.4 Chamada de Exportação Nativa
-```maxscript
-exportFile exportFilePath #noPrompt selectedOnly:true using:GLTF_Export
-```
+1. **Identidade de Nós (`getHandleByAnim`, NUNCA `.handle`):**
+   - Em primitivas como `Teapot`, `node.handle` retorna o parâmetro booleano da alça do bule (`true`), causando colisão de identidade!
+   - **Regra:** usar sempre `getHandleByAnim node` para identificar nós, registros, seleções e luzes.
+2. **Colisão de Nomes de Materiais (Aliases Estáveis):**
+   - Nunca exigir renomeação manual do usuário.
+   - Resolver colisões (inclusive case-insensitive e pós-sanitização) com aliases `nome__M<handle>`: mesma instância de material compartilha o mesmo alias; materiais distintos com o mesmo nome recebem aliases distintos.
+3. **Conversão Segura de Proxies (`CProxy` / `VRayProxy`) sem `delete p`:**
+   - Identificar por classe, sem depender de símbolo global `CProxy`.
+   - Ler `.filename` **e** `.file`, resolvendo caminhos via `mapPaths.getFullFilePath` e pasta da cena.
+   - Para `CProxy`, solicitar Full Mesh (`previzType = 3`) antes do snapshot.
+   - Validar que o snapshot tem vértices e faces (`verts > 0` e `faces > 0`) antes de substituir.
+   - Usar `instanceReplace` para trocar a geometria **dentro do mesmo nó**, mantendo o handle e as referências usadas por Scatters (nunca usar `delete p` em fontes de Scatter).
+   - Converter snapshot world-space para object-space via `inverse objectTransform` para evitar dupla transformação.
+4. **Limpeza Conservadora (Proteção de Procedurais):**
+   - Nunca remover objetos por nome (ex.: `_forest_`, `template`).
+   - Nunca usar `verts == 0 OR faces == 0` em proxies/geradores (proxies em Point Cloud podem reportar 0 faces).
+   - Só limpar `Editable_Mesh`/`Editable_Poly` estáticos, sem modifiers/filhos, com `verts == 0 AND faces == 0` e sem dependentes (`refs.dependentNodes`).
+   - Sempre executar conversão de proxies **antes** de qualquer limpeza.
+5. **Chaos / Corona Scatter sem Teto Artificial:**
+   - Não impor limite silencioso de instâncias (ex.: corte em 1500).
+   - Fazer preflight de nomes duplicados; em caso de ambiguidade, resolver por handle (`getHandleByAnim`) e guardar referências diretas válidas (`isValidNode`).
+   - Converter com `TimeValue` em ticks inteiros (`currentTime as integer`) e forçar `renderable = true` e `isHidden = false`.
+6. **Sintaxe MAXScript em Blocos `catch`:**
+   - No 3ds Max, `throw detail` dentro de `catch` gera erro de compilação (`only throws without arguments are permitted in catch expressions`).
+   - **Regra:** logar a mensagem de erro e usar `throw()` sem argumentos (ou retornar status estruturado).
+7. **Interface / Teclado no 3ds Max:**
+   - Em rollouts/janelas WPF ou Qt (`PySide2` + `qtmax.GetQMaxMainWindow`), gerenciar o foco de teclado (`enableAccelerators = false` ou `DisableMaxAcceleratorsOnFocus`) para que digitar valores numéricos não dispare atalhos da viewport.
+   - Sempre restaurar o estado dos botões/UI no `finally`/erro (nunca deixar o botão travado após falha).
+8. **Performance e Escopo de Exportação:**
+   - Não converter materiais de nós ocultos que não serão exportados.
+   - Suportar modo **Apenas Selecionados** (avisar se a seleção estiver vazia em vez de exportar a cena inteira por engano) e opção **Reutilizar Texturas** (cache opcional desmarcável).
+   - Gerar arquivos em pasta de staging e publicar diretamente na pasta de destino sem apagar arquivos alheios.
 
 ---
 
-## 3. Próxima Evolução Planejada: Lightmap Bake (Estilo Shapespark)
-Os scripts atuais em `RESOURCE/` convertem materiais PBR e luzes dinâmicas. Para atingir o fotorrealismo estático estilo **Shapespark**:
-1. Gerar **UV Channel 2** (unwrapped sem sobreposição) para malhas arquitetônicas estáticas.
-2. Assar iluminação global (GI + sombras suaves + AO) em **Lightmaps** (Corona `Bake to Texture` / V-Ray `CompleteMap` ou `LightingMap`).
-3. Empacotar ou referenciar os lightmaps no `.glb` (ou via extensão/canal `lightMap` no Three.js Viewer) para visualização instantânea e leve em qualquer navegador.
+## 3. Pipeline Unificado de Conversão (3ds Max → GLB)
+
+### Etapa A — Preparação da Cena (Não-Destrutiva)
+1. Capturar snapshot da seleção e estado da cena (trabalhar sobre clones temporários ou restaurar no final; nunca salvar o `.max` do usuário).
+2. Filtrar guias/splines com `renderable = false`.
+3. Materializar Scatters (Chaos/Corona Scatter) e Proxies (`CProxy`/`VRayProxy`) preservando handles e materiais.
+4. Desfazer instâncias nos clones (`InstanceMgr.MakeObjectsUnique #individual`) e dissolver grupos recursivamente (garantindo UVs e Multi/Sub-Object limpos).
+5. Otimização opcional de malhas pesadas (`ProOptimizer` acima de limiar configurável, preservando UVs e bordas de materiais).
+
+### Etapa B — Conversão de Materiais (`Corona` / `V-Ray` → `glTFMaterial`)
+- **Multi/Sub-Object:** preservar todos os IDs de face; preencher slots vazios com `glTFMaterial` padrão (`Empty_Sub_<i>`) para impedir reindexação pelo `GLTF_Export`.
+- **Glossiness → Roughness:** inverter valores e mapas (`1.0 - v`).
+- **Vidro (Transmission PBR):** detectar refração/IOR e ativar `transmission` no `glTFMaterial` (evitando sombras opacas).
+- **Folhagens / Recortes:** usar cutout (`alphaTest`) para mapas de opacidade.
+- **Lightboxes / Telas (`CoronaLightMtl` / Self-Illumination):** arte no `BaseColor` + emissão calibrada (~35%) para não estourar branco no Tone Mapping/Bloom.
+- **Mapas Procedurais / Crop / Composite:** auto-bake via `renderMap` para PNG/JPG.
+- **Sanitização de Texturas:** localizar e copiar texturas para pasta limpa usando apenas `[a-zA-Z0-9_-]`, convertendo `.tif` para `.jpg`/`.png`.
+
+### Etapa C — Metadados & Exportação Nativa
+- Converter temperatura de cor das luzes (**Kelvin 1000K–12000K → RGB**, Tanner Helland) e identificar luzes por handle (`superClassOf == light`), nunca por nome fixo.
+- Exportar `<nome>_metadata.json` com luzes, câmeras (incluindo câmeras livres sem `target`) e relatório de estatísticas.
+- Exportar o `.glb` nativamente:
+  ```maxscript
+  exportFile exportFilePath #noPrompt selectedOnly:true using:GLTF_Export
+  ```
+
+### Etapa D — Evolução Planejada: Lightmap Bake (Estilo Shapespark)
+1. Geração automática de **UV Channel 2** (unwrapped sem sobreposição) em malhas arquitetônicas estáticas.
+2. Bake de iluminação global (Corona `Bake to Texture` / V-Ray `LightingMap` ou `CompleteMap`).
+3. Associação do `lightMap` no `.glb` / metadata para renderização instantânea no **Mirai360 GLB Viewer** (`viewer/`).

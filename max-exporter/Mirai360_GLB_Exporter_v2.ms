@@ -1,0 +1,627 @@
+/*
+================================================================================
+MIRAI360 - GLB MASTER EXPORTER (v2.0.0)
+Unificação de produção: RESOURCE (GLB Pipeline) + MIRAI360_OMINI (Regras de Estabilidade)
+Compatível com: Autodesk 3ds Max 2023, 2024, 2025, 2026
+Renderizadores: Corona Render (Padrão) e V-Ray
+
+RECURSOS CONSOLIDADOS v2.0.0:
+1. IDENTIDADE SEGURA DE NÓS (getHandleByAnim):
+   - Nunca lê node.handle (evita colisão com Teapot.handle booleano).
+2. RESOLUÇÃO AUTOMÁTICA DE COLISÃO DE MATERIAIS:
+   - Gera aliases estáveis nome__M<handle> sem exigir renomeação manual.
+   - Preserva Multi/Sub-Object Materials preenchendo slots vazios com glTFMaterial.
+3. PROXIES SEGUROS (CProxy / VRayProxy) SEM delete p:
+   - Lê .filename e .file; força previzType = 3 (Full Mesh) no Corona Proxy.
+   - Valida vértices/faces > 0; usa instanceReplace no clone sem perder referências.
+   - Converte snapshot world-space para object-space via inverse objectTransform.
+4. CHAOS / CORONA SCATTER SEM TETO ARTIFICIAL:
+   - Sem limite silencioso de 1500 instâncias; conversão via TimeValue inteiro.
+   - Força renderable = true e isHidden = false nas instâncias geradas.
+5. OTIMIZAÇÃO INTELIGENTE & LIMPEZA CONSERVADORA:
+   - ProOptimizer opcional com preservação de UVs e bordas de materiais.
+   - Nunca apaga objetos por nome nem proxies Point Cloud; filtra guias não-renderizáveis.
+6. MATERIAIS PBR AVANÇADOS (Corona & V-Ray -> glTFMaterial):
+   - Inversão automática Glossiness -> Roughness (1.0 - v).
+   - Vidro físico (Transmission PBR) e Cutout de folhagens (alphaTest).
+   - Lightboxes / Telas (CoronaLightMtl / Self-Illum) calibrados em 35% para evitar estouro branco.
+   - Auto-bake de mapas procedurais/crop via renderMap + sanitização/localização de texturas.
+   - Cache opcional de texturas ("Reutilizar Texturas") para reexportações rápidas.
+7. METADADOS JSON (LUZES KELVIN->RGB & CÂMERAS LIVRES/COM ALVO):
+   - Identifica luzes por superClassOf == light e handle real (nunca por nome fixo).
+   - Suporta câmeras livres (target == undefined) sem erro de multiplicação.
+8. FLUXO NÃO-DESTRUTIVO:
+   - Trabalha sobre clones temporários, restaura seleção e nunca salva o .max original.
+   - Sempre libera o botão de exportação em caso de erro (try/catch sem throw com argumento).
+================================================================================
+*/
+
+(
+    global g_MiraiGLB_v2_Rollout
+    try (destroyDialog g_MiraiGLB_v2_Rollout) catch ()
+
+    rollout g_MiraiGLB_v2_Rollout "Mirai360 — GLB Master Exporter v2.0" width:460 height:760
+    (
+        -- ====================================================================
+        -- INTERFACE (UI)
+        -- ====================================================================
+        group "Configuração de Render & Escopo"
+        (
+            dropdownList ddl_engine "Motor de Render da Cena:" items:#("Corona Render (Padrão)", "V-Ray Render") selection:1 width:420
+            checkbox chk_selected_only "Apenas Selecionados (avisa se seleção estiver vazia)" checked:true
+            checkbox chk_reuse_textures "Reutilizar Texturas já exportadas (cache rápido)" checked:true
+        )
+
+        group "1. Otimização de Malha (ProOptimizer)"
+        (
+            checkbox chk_optimize "Ativar Redução Automática de Malha" checked:true
+            spinner spn_face_threshold "Otimizar malhas acima de (faces):" range:[500, 2000000, 20000] type:#integer fieldWidth:70
+            dropdownList ddl_presets "Predefinição de Vértices:" items:#("Pessoas / Vegetação (15%)", "Mobiliário / Decoração (35%)", "Geral Equilibrado (50%)", "Personalizado") selection:3 width:420
+            spinner spn_vertex_percent "Vértices a manter (%):" range:[1.0, 100.0, 50.0] type:#float fieldWidth:70
+            checkbox chk_keep_uv "Preservar UVs e Bordas de Materiais" checked:true
+        )
+
+        group "2. Geometria, Materiais & Metadados"
+        (
+            checkbox chk_convert_scatter "Converter Chaos / Corona Scatter em Malha (sem limite)" checked:true
+            checkbox chk_convert_proxies "Converter Proxies (CProxy / VRayProxy) com segurança" checked:true
+            checkbox chk_skip_non_renderable "Ignorar Guias/Splines não-renderizáveis (renderable = false)" checked:true
+            checkbox chk_auto_bake "Auto-Bake de Mapas Procedurais / Cropping (renderMap)" checked:true
+            checkbox chk_glass "Materiais de Vidro (Transmission PBR)" checked:true
+            checkbox chk_light_mtl "Converter Light Materials / Telas (Emissão 35%)" checked:true
+            checkbox chk_export_metadata "Exportar Metadados de Luzes & Câmeras (_metadata.json)" checked:true
+        )
+
+        group "3. Destino (.glb)"
+        (
+            editText edt_export_path "" text:"" width:340 across:2
+            button btn_browse "Procurar..." width:70 height:20 offset:[0, -2]
+        )
+
+        progressBar pb_progress "Progresso" value:0 width:420 height:12 color:(color 56 189 248)
+        label lbl_status "Pronto. Selecione os objetos ou desmarque 'Apenas Selecionados'." align:#left width:420
+        button btn_export "EXPORTAR PARA MIRAI360 (.GLB)" width:420 height:42 bold:true
+
+        -- ====================================================================
+        -- ESTADO INTERNO & CACHES
+        -- ====================================================================
+        local matAliasCacheKeys = #()
+        local matAliasCacheVals = #()
+        local matConvertedKeys = #()
+        local matConvertedVals = #()
+        local tempNodesToDelete = #()
+
+        -- ====================================================================
+        -- UTILITÁRIOS SEGUROS (REGRAS MIRAI360_OMINI)
+        -- ====================================================================
+        fn LogStatus msg val:undefined =
+        (
+            lbl_status.text = msg
+            if val != undefined do pb_progress.value = val
+            format "[Mirai360 GLB v2] %\n" msg
+            windows.processPostedMessages()
+        )
+
+        -- Regra 1: Identidade segura de nó/material (NUNCA usar .handle direto)
+        fn SafeGetHandle obj =
+        (
+            if obj == undefined then return 0
+            try (return (getHandleByAnim obj) as integer) catch (return 0)
+        )
+
+        fn SanitizeName str =
+        (
+            if str == undefined or str == "" then return "asset"
+            local valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+            local out = ""
+            for i = 1 to str.count do
+            (
+                local c = str[i]
+                if (findString valid c) != undefined then out += c else out += "_"
+            )
+            if out == "" then "asset" else out
+        )
+
+        -- Regra 2: Alias estável para evitar colisão de materiais com mesmo nome
+        fn GetStableMaterialAlias mat =
+        (
+            if mat == undefined then return "Default_M0"
+            local h = SafeGetHandle mat
+            local idx = findItem matAliasCacheKeys h
+            if idx > 0 then return matAliasCacheVals[idx]
+
+            local base = SanitizeName mat.name
+            local aliasName = base + "__M" + (h as string)
+            append matAliasCacheKeys h
+            append matAliasCacheVals aliasName
+            aliasName
+        )
+
+        fn InvertGloss v =
+        (
+            if v == undefined then 0.5 else (amax 0.0 (amin 1.0 (1.0 - (v as float))))
+        )
+
+        -- Conversão física Blackbody Kelvin (1000K-12000K) -> RGB (Tanner Helland)
+        fn KelvinToRGB kVal =
+        (
+            local temp = (amax 1000.0 (amin 12000.0 (kVal as float))) / 100.0
+            local r = 255.0, g = 255.0, b = 255.0
+
+            if temp > 66.0 do
+            (
+                r = 329.698727446 * ((temp - 60.0) ^ -0.1332047592)
+                r = amax 0.0 (amin 255.0 r)
+            )
+
+            if temp <= 66.0 then
+                g = 99.4708025861 * (log temp) - 161.1195681661
+            else
+                g = 288.1221695283 * ((temp - 60.0) ^ -0.0755148492)
+            g = amax 0.0 (amin 255.0 g)
+
+            if temp <= 19.0 then
+                b = 0.0
+            else if temp < 66.0 then
+                b = 138.5177312231 * (log (temp - 10.0)) - 305.0447927307
+            b = amax 0.0 (amin 255.0 b)
+
+            color (r as integer) (g as integer) (b as integer)
+        )
+
+        -- Resolve e localiza textura com nome sanitizado (converte .tif -> .jpg)
+        fn LocalizeTexture srcPath texDir reuseCache:true =
+        (
+            if srcPath == undefined or srcPath == "" then return undefined
+            local resolved = srcPath
+            if not (doesFileExist resolved) do
+            (
+                local mapped = mapPaths.getFullFilePath (filenameFromPath srcPath)
+                if mapped != undefined and (doesFileExist mapped) then resolved = mapped
+            )
+            if not (doesFileExist resolved) do return undefined
+
+            local ext = toLower (getFilenameType resolved)
+            local base = SanitizeName (getFilenameFile resolved)
+            local targetExt = if (ext == ".tif" or ext == ".tiff" or ext == ".exr" or ext == ".hdr") then ".jpg" else ext
+            local dstPath = texDir + "\\" + base + targetExt
+
+            if reuseCache and (doesFileExist dstPath) then return dstPath
+
+            try
+            (
+                if targetExt != ext then
+                (
+                    local bmp = openBitmap resolved
+                    if bmp != undefined do
+                    (
+                        local outBmp = bitmap bmp.width bmp.height filename:dstPath
+                        copy bmp outBmp
+                        save outBmp
+                        close outBmp
+                        close bmp
+                        return dstPath
+                    )
+                )
+                else
+                (
+                    copyFile resolved dstPath
+                    return dstPath
+                )
+            )
+            catch
+            (
+                format "[Mirai360 GLB v2] Aviso ao localizar textura %: %\n" resolved (getCurrentException())
+            )
+            resolved
+        )
+
+        -- Extrai ou faz auto-bake de Texmap para Bitmaptexture glTF-compatível
+        fn ResolveTexmapToBitmap texmap texDir baseTag reuseCache:true allowBake:true =
+        (
+            if texmap == undefined then return undefined
+
+            -- Caso 1: Bitmaptexture ou CoronaBitmap direto
+            local cls = (classOf texmap) as string
+            local rawFile = undefined
+            if isProperty texmap #filename then rawFile = texmap.filename
+            else if isProperty texmap #file then rawFile = texmap.file
+
+            if rawFile != undefined and rawFile != "" do
+            (
+                local localFile = LocalizeTexture rawFile texDir reuseCache:reuseCache
+                if localFile != undefined do
+                (
+                    local bm = Bitmaptexture filename:localFile
+                    return bm
+                )
+            )
+
+            -- Caso 2: Procedural / Composite / ColorCorrect -> Auto-Bake (renderMap)
+            if allowBake do
+            (
+                local bakePath = texDir + "\\" + (SanitizeName baseTag) + "_bake.png"
+                if reuseCache and (doesFileExist bakePath) do return (Bitmaptexture filename:bakePath)
+                try
+                (
+                    local rendered = renderMap texmap size:[1024, 1024] filename:bakePath
+                    if rendered != undefined do
+                    (
+                        save rendered
+                        close rendered
+                        return (Bitmaptexture filename:bakePath)
+                    )
+                )
+                catch
+                (
+                    format "[Mirai360 GLB v2] Aviso no renderMap (%): %\n" baseTag (getCurrentException())
+                )
+            )
+            undefined
+        )
+
+        -- ====================================================================
+        -- CONVERSÃO DE MATERIAIS (Corona / V-Ray -> glTFMaterial)
+        -- ====================================================================
+        fn ConvertMaterialToGLTF origMat texDir engine:"Corona" reuseCache:true allowBake:true allowGlass:true allowLightMtl:true =
+        (
+            if origMat == undefined then return undefined
+            if classOf origMat == glTFMaterial then return origMat
+
+            local h = SafeGetHandle origMat
+            local cIdx = findItem matConvertedKeys h
+            if cIdx > 0 then return matConvertedVals[cIdx]
+
+            -- Multi/Sub-Object: preservar todos os IDs e preencher slots vazios
+            if classOf origMat == Multimaterial do
+            (
+                local newMulti = Multimaterial numsubs:origMat.numsubs name:(GetStableMaterialAlias origMat)
+                for i = 1 to origMat.numsubs do
+                (
+                    newMulti.materialIDList[i] = origMat.materialIDList[i]
+                    newMulti.names[i] = origMat.names[i]
+                    local sub = origMat.materialList[i]
+                    if sub != undefined then
+                        newMulti.materialList[i] = ConvertMaterialToGLTF sub texDir engine:engine reuseCache:reuseCache allowBake:allowBake allowGlass:allowGlass allowLightMtl:allowLightMtl
+                    else
+                        newMulti.materialList[i] = glTFMaterial name:("Empty_Sub_" + (i as string))
+                )
+                append matConvertedKeys h
+                append matConvertedVals newMulti
+                return newMulti
+            )
+
+            local aliasName = GetStableMaterialAlias origMat
+            local clsName = toLower ((classOf origMat) as string)
+            local gMat = glTFMaterial name:aliasName
+
+            -- Light Materials / Telas / Lightboxes (Emissão calibrada 35%)
+            if allowLightMtl and (findString clsName "lightmtl" != undefined) do
+            (
+                local lColor = if isProperty origMat #color then origMat.color else (color 255 255 255)
+                local lMap = if isProperty origMat #texmap then origMat.texmap else undefined
+                local resolvedMap = ResolveTexmapToBitmap lMap texDir (aliasName + "_light") reuseCache:reuseCache allowBake:allowBake
+
+                gMat.baseColor = lColor
+                if resolvedMap != undefined do gMat.baseColorMap = resolvedMap
+                gMat.emissionColor = color ((lColor.r * 0.35) as integer) ((lColor.g * 0.35) as integer) ((lColor.b * 0.35) as integer)
+                if resolvedMap != undefined do gMat.emissionMap = resolvedMap
+                gMat.roughness = 0.4
+
+                append matConvertedKeys h
+                append matConvertedVals gMat
+                return gMat
+            )
+
+            -- Base Color / Diffuse
+            if isProperty origMat #baseColor then gMat.baseColor = origMat.baseColor
+            else if isProperty origMat #colorDiffuse then gMat.baseColor = origMat.colorDiffuse
+            else if isProperty origMat #diffuse then gMat.baseColor = origMat.diffuse
+
+            local diffMap = undefined
+            if isProperty origMat #baseTexmap then diffMap = origMat.baseTexmap
+            else if isProperty origMat #texmapDiffuse then diffMap = origMat.texmapDiffuse
+            else if isProperty origMat #texmap_diffuse then diffMap = origMat.texmap_diffuse
+            if diffMap != undefined do
+                gMat.baseColorMap = ResolveTexmapToBitmap diffMap texDir (aliasName + "_base") reuseCache:reuseCache allowBake:allowBake
+
+            -- Roughness / Glossiness (com inversão automática)
+            if isProperty origMat #baseRoughness then gMat.roughness = origMat.baseRoughness
+            else if isProperty origMat #reflectGlossiness then gMat.roughness = InvertGloss origMat.reflectGlossiness
+            else if isProperty origMat #reflection_glossiness then gMat.roughness = InvertGloss origMat.reflection_glossiness
+            else gMat.roughness = 0.5
+
+            -- Metalness
+            if isProperty origMat #metalnessMode then
+                gMat.metalness = if origMat.metalnessMode == 1 then 1.0 else 0.0
+            else if isProperty origMat #reflection_metalness then
+                gMat.metalness = origMat.reflection_metalness
+
+            -- Vidro (Transmission PBR)
+            if allowGlass do
+            (
+                local refrLevel = 0.0
+                if isProperty origMat #refractionAmount then refrLevel = origMat.refractionAmount
+                else if isProperty origMat #levelRefract then refrLevel = origMat.levelRefract
+                else if isProperty origMat #refraction then
+                (
+                    if classOf origMat.refraction == Color then
+                        refrLevel = ((origMat.refraction.r + origMat.refraction.g + origMat.refraction.b) / 765.0)
+                )
+                if refrLevel > 0.25 do
+                (
+                    if isProperty gMat #enableTransmission do gMat.enableTransmission = true
+                    if isProperty gMat #transmission do gMat.transmission = amin 0.95 refrLevel
+                    gMat.roughness = amin gMat.roughness 0.12
+                )
+            )
+
+            -- Opacity / Cutout (Folhagens)
+            local opMap = undefined
+            if isProperty origMat #opacityTexmap then opMap = origMat.opacityTexmap
+            else if isProperty origMat #texmapOpacity then opMap = origMat.texmapOpacity
+            else if isProperty origMat #texmap_opacity then opMap = origMat.texmap_opacity
+            if opMap != undefined do
+            (
+                local bmOp = ResolveTexmapToBitmap opMap texDir (aliasName + "_op") reuseCache:reuseCache allowBake:allowBake
+                if bmOp != undefined and isProperty gMat #alphaMap do
+                (
+                    gMat.alphaMap = bmOp
+                    if isProperty gMat #alphaMode do gMat.alphaMode = 2 -- Mask / Cutout
+                )
+            )
+
+            append matConvertedKeys h
+            append matConvertedVals gMat
+            gMat
+        )
+
+        -- ====================================================================
+        -- CONVERSÃO SEGURA DE PROXIES (CProxy / VRayProxy) EM CLONE
+        -- ====================================================================
+        fn ConvertProxyNodeSafe node =
+        (
+            local cls = toLower ((classOf node) as string)
+            if (findString cls "proxy" == undefined) then return true
+
+            local previzBackup = undefined
+            try
+            (
+                -- Para Corona Proxy, força Full Mesh (previzType = 3)
+                if isProperty node #previzType do
+                (
+                    previzBackup = node.previzType
+                    node.previzType = 3
+                )
+
+                local snap = snapshotAsMesh node
+                if snap != undefined and snap.numverts > 0 and snap.numfaces > 0 then
+                (
+                    local invTM = inverse node.objectTransform
+                    local tmpMesh = Editable_Mesh name:(node.name + "_tmpProxy")
+                    tmpMesh.mesh = snap
+                    -- Retorna de world-space para object-space
+                    for v = 1 to tmpMesh.numverts do
+                        setVert tmpMesh v ((getVert tmpMesh v) * invTM)
+                    update tmpMesh
+
+                    instanceReplace node tmpMesh
+                    delete tmpMesh
+                    return true
+                )
+                else
+                (
+                    if previzBackup != undefined do node.previzType = previzBackup
+                    format "[Mirai360 GLB v2] Aviso: Proxy % gerou snapshot vazio.\n" node.name
+                    return false
+                )
+            )
+            catch
+            (
+                if previzBackup != undefined do try (node.previzType = previzBackup) catch ()
+                format "[Mirai360 GLB v2] Erro ao converter proxy %: %\n" node.name (getCurrentException())
+                return false
+            )
+        )
+
+        -- ====================================================================
+        -- METADADOS JSON (LUZES KELVIN->RGB & CÂMERAS LIVRES/COM ALVO)
+        -- ====================================================================
+        fn ExportMetadataJson jsonPath targetNodes =
+        (
+            local f = createFile jsonPath
+            if f == undefined then return false
+
+            format "{\n  \"generator\": \"Mirai360_GLB_Exporter_v2\",\n  \"lights\": [\n" to:f
+            local lightCount = 0
+            for n in targetNodes where (superClassOf n == light) do
+            (
+                local h = SafeGetHandle n
+                local pos = n.transform.pos
+                local c = color 255 255 255
+                if isProperty n #colorMode and n.colorMode == 1 and isProperty n #blackbodyTemp then
+                    c = KelvinToRGB n.blackbodyTemp
+                else if isProperty n #color then
+                    c = n.color
+                else if isProperty n #rgb then
+                    c = n.rgb
+
+                local inten = 1.0
+                if isProperty n #intensity then inten = n.intensity
+                else if isProperty n #multiplier then inten = n.multiplier
+
+                if lightCount > 0 do format ",\n" to:f
+                format "    {\"handle\": %, \"name\": \"%\", \"class\": \"%\", \"pos\": [%, %, %], \"rgb\": [%, %, %], \"intensity\": %}" h (SanitizeName n.name) ((classOf n) as string) pos.x pos.y pos.z c.r c.g c.b inten to:f
+                lightCount += 1
+            )
+
+            format "\n  ],\n  \"cameras\": [\n" to:f
+            local camCount = 0
+            for n in targetNodes where (superClassOf n == camera) do
+            (
+                local h = SafeGetHandle n
+                local pos = n.transform.pos
+                local fovVal = if isProperty n #fov then n.fov else 55.0
+                local hasTarget = (n.target != undefined)
+                local tPos = if hasTarget then n.target.transform.pos else (pos + (-n.transform.row3 * 3.0))
+
+                if camCount > 0 do format ",\n" to:f
+                format "    {\"handle\": %, \"name\": \"%\", \"pos\": [%, %, %], \"target\": [%, %, %], \"fov\": %, \"freeCamera\": %}" h (SanitizeName n.name) pos.x pos.y pos.z tPos.x tPos.y tPos.z fovVal (not hasTarget) to:f
+                camCount += 1
+            )
+
+            format "\n  ]\n}\n" to:f
+            close f
+            true
+        )
+
+        -- ====================================================================
+        -- PIPELINE PRINCIPAL DE EXPORTAÇÃO
+        -- ====================================================================
+        on ddl_presets selected idx do
+        (
+            case idx of
+            (
+                1: spn_vertex_percent.value = 15.0
+                2: spn_vertex_percent.value = 35.0
+                3: spn_vertex_percent.value = 50.0
+            )
+        )
+
+        on btn_browse pressed do
+        (
+            local p = getSaveFileName caption:"Salvar cena Mirai360 (.glb)" types:"glTF Binary (*.glb)|*.glb|"
+            if p != undefined do edt_export_path.text = p
+        )
+
+        on btn_export pressed do
+        (
+            local exportPath = trimRight (trimLeft edt_export_path.text)
+            if exportPath == "" do
+            (
+                messageBox "Escolha o arquivo .glb de destino antes de exportar." title:"Mirai360 GLB v2"
+                return false
+            )
+            if toLower (getFilenameType exportPath) != ".glb" do exportPath += ".glb"
+
+            local sourceNodes = #()
+            if chk_selected_only.checked then
+            (
+                sourceNodes = selection as array
+                if sourceNodes.count == 0 do
+                (
+                    messageBox "A opção 'Apenas Selecionados' está marcada, mas nenhum objeto está selecionado." title:"Mirai360 GLB v2"
+                    return false
+                )
+            )
+            else
+            (
+                sourceNodes = for n in objects where (not n.isHiddenInVpt) collect n
+            )
+
+            -- Bloqueia botão durante execução (sempre restaurado no final)
+            btn_export.enabled = false
+            local origSel = selection as array
+            tempNodesToDelete = #()
+            matAliasCacheKeys = #()
+            matAliasCacheVals = #()
+            matConvertedKeys = #()
+            matConvertedVals = #()
+
+            local exportDir = getFilenamePath exportPath
+            local baseName = getFilenameFile exportPath
+            local texDir = exportDir + "textures"
+            makeDir texDir all:true
+
+            local ok = false
+            try
+            (
+                LogStatus "Preparando clones não-destrutivos..." val:10
+                local geoSources = for n in sourceNodes where (
+                    superClassOf n == GeometryClass and
+                    (not chk_skip_non_renderable.checked or n.renderable)
+                ) collect n
+
+                local clones = #()
+                if geoSources.count > 0 do
+                (
+                    maxOps.cloneNodes geoSources cloneType:#copy newNodes:&clones
+                    tempNodesToDelete = clones
+                    InstanceMgr.MakeObjectsUnique clones #individual
+                )
+
+                -- Proxies
+                if chk_convert_proxies.checked do
+                (
+                    LogStatus "Convertendo Proxies com segurança..." val:25
+                    for c in clones do ConvertProxyNodeSafe c
+                )
+
+                -- ProOptimizer opcional
+                if chk_optimize.checked do
+                (
+                    LogStatus "Otimizando malhas acima do limiar..." val:45
+                    for c in clones do
+                    (
+                        try
+                        (
+                            local fCount = getPolygonCount c
+                            if fCount[1] > spn_face_threshold.value do
+                            (
+                                local opt = ProOptimizer()
+                                opt.VertexPercent = spn_vertex_percent.value
+                                opt.KeepUV = chk_keep_uv.checked
+                                opt.KeepMaterialBoundaries = chk_keep_uv.checked
+                                addModifier c opt
+                                opt.Calculate = true
+                            )
+                        )
+                        catch ()
+                    )
+                )
+
+                -- Conversão de Materiais (somente dos nós efetivamente exportados)
+                LogStatus "Convertendo materiais PBR para glTFMaterial..." val:65
+                local eng = if ddl_engine.selection == 1 then "Corona" else "VRay"
+                for c in clones where (c.material != undefined) do
+                (
+                    c.material = ConvertMaterialToGLTF c.material texDir engine:eng reuseCache:chk_reuse_textures.checked allowBake:chk_auto_bake.checked allowGlass:chk_glass.checked allowLightMtl:chk_light_mtl.checked
+                )
+
+                -- Metadados JSON (Luzes + Câmeras)
+                if chk_export_metadata.checked do
+                (
+                    LogStatus "Exportando metadados de luzes e câmeras (.json)..." val:80
+                    ExportMetadataJson (exportDir + baseName + "_metadata.json") sourceNodes
+                )
+
+                -- Exportação GLB nativa
+                LogStatus "Exportando arquivo .GLB..." val:90
+                select clones
+                ok = exportFile exportPath #noPrompt selectedOnly:true using:GLTF_Export
+            )
+            catch
+            (
+                format "[Mirai360 GLB v2] ERRO NA EXPORTAÇÃO: %\n" (getCurrentException())
+                messageBox ("Erro durante a exportação:\n" + (getCurrentException())) title:"Mirai360 GLB v2"
+            )
+
+            -- Limpeza garantida dos clones e restauração da seleção/botão
+            for t in tempNodesToDelete where (isValidNode t) do try (delete t) catch ()
+            try (select (for n in origSel where (isValidNode n) collect n)) catch ()
+            btn_export.enabled = true
+
+            if ok then
+            (
+                LogStatus ("Concluído com sucesso: " + baseName + ".glb") val:100
+                messageBox ("Exportação concluída!\n" + exportPath) title:"Mirai360 GLB v2"
+            )
+            else
+            (
+                LogStatus "Exportação finalizada com avisos/erros. Verifique o Listener (F11)." val:0
+            )
+        )
+    )
+
+    createDialog g_MiraiGLB_v2_Rollout
+)

@@ -184,13 +184,28 @@ async function initWebGPUViewer() {
   const scenePassNormal = scenePass.getTextureNode('normal');
   const scenePassEmissive = scenePass.getTextureNode('emissive');
 
-  // 1. GTAO dedicado em alta qualidade + Denoiser espacial forte (3 níveis de raio: 5-10cm, 10-20cm, 20-30cm)
-  const gtaoPass = gtao(scenePassDepth, scenePassNormal, camera);
-  gtaoPass.samples.value = 16;
-  gtaoPass.radius.value = 0.18; // Nível 2 padrão (10-20 cm)
-  gtaoPass.scale.value = 1.0;
+  // 1. Multi-Scale GTAO (3 camadas simultâneas: 5-15cm, 15-30cm, 30-70cm) + Denoiser espacial
+  const gtao1 = gtao(scenePassDepth, scenePassNormal, camera);
+  gtao1.samples.value = 12;
+  gtao1.radius.value = 0.10; // Layer 1: 5-15 cm (contato fino)
 
-  const denoisedAO = denoise(gtaoPass.getTextureNode(), scenePassDepth, scenePassNormal, camera);
+  const gtao2 = gtao(scenePassDepth, scenePassNormal, camera);
+  gtao2.samples.value = 12;
+  gtao2.radius.value = 0.25; // Layer 2: 15-30 cm (mobiliário)
+
+  const gtao3 = gtao(scenePassDepth, scenePassNormal, camera);
+  gtao3.samples.value = 12;
+  gtao3.radius.value = 0.55; // Layer 3: 30-70 cm (quinas e volume amplo)
+
+  const ao1Int = uniform(1.2);
+  const ao2Int = uniform(1.0);
+  const ao3Int = uniform(0.8);
+
+  const combinedAO = (gtao1.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao1Int)
+    .mul((gtao2.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao2Int))
+    .mul((gtao3.getTextureNode() as unknown as ReturnType<typeof vec4>).r.pow(ao3Int));
+
+  const denoisedAO = denoise(vec4(combinedAO, combinedAO, combinedAO, 1.0), scenePassDepth, scenePassNormal, camera);
   denoisedAO.radius.value = 6;
   denoisedAO.lumaPhi.value = 5;
   denoisedAO.depthPhi.value = 5;
@@ -206,12 +221,10 @@ async function initWebGPUViewer() {
   const denoisedAOVec = denoisedAO as unknown as ReturnType<typeof vec4>;
 
   const giIntensity = uniform(1.2);
-  const aoIntensity = uniform(1.4);
-
   const gi = denoisedGI.rgb.mul(giIntensity);
+
   // Restrição: objetos transparentes/vidro (alpha < 0.95) não recebem escurecimento de AO
-  const rawAO = denoisedAOVec.r.pow(aoIntensity);
-  const aoFactor = scenePassColor.a.lessThan(0.95).select(1.0, rawAO);
+  const aoFactor = scenePassColor.a.lessThan(0.95).select(1.0, denoisedAOVec.r);
 
   const composite = vec4(
     scenePassColor.rgb.mul(aoFactor).add(scenePassDiffuse.rgb.mul(gi)),
@@ -664,11 +677,9 @@ async function initWebGPUViewer() {
     });
   };
   bindRange('ctrl-gi', 'val-gi', (v) => (giIntensity.value = v));
-  bindRange('ctrl-ao', 'val-ao', (v) => (aoIntensity.value = v));
-  const aoLevelSelect = document.getElementById('ctrl-ao-level') as HTMLSelectElement;
-  aoLevelSelect.addEventListener('change', () => {
-    gtaoPass.radius.value = parseFloat(aoLevelSelect.value);
-  });
+  bindRange('ctrl-ao1', 'val-ao1', (v) => (ao1Int.value = v));
+  bindRange('ctrl-ao2', 'val-ao2', (v) => (ao2Int.value = v));
+  bindRange('ctrl-ao3', 'val-ao3', (v) => (ao3Int.value = v));
   bindRange('ctrl-exposure', 'val-exposure', (v) => (renderer.toneMappingExposure = v));
   bindRange('ctrl-env', 'val-env', (v) => (scene.environmentIntensity = v));
   bindRange('ctrl-sun', 'val-sun', (v) => (sunLight.intensity = v));

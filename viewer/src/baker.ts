@@ -143,7 +143,9 @@ class MiraiGPUBaker {
         }
       }
 
-      geom.setAttribute('uv1', new THREE.BufferAttribute(uv2, 2));
+      const uv2Attr = new THREE.BufferAttribute(uv2, 2);
+      geom.setAttribute('uv1', uv2Attr);
+      geom.setAttribute('aBakeUV', uv2Attr);
     });
 
     return meshes;
@@ -211,7 +213,7 @@ class MiraiGPUBaker {
         uPassWeight: { value: 1.0 / this.skylightPasses },
       },
       vertexShader: `
-        attribute vec2 uv1;
+        attribute vec2 aBakeUV;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         void main() {
@@ -219,7 +221,7 @@ class MiraiGPUBaker {
           vWorldPos = wp.xyz;
           vWorldNormal = normalize(mat3(modelMatrix) * normal);
           // Rasteriza diretamente na posição UV2 do Atlas!
-          gl_Position = vec4(uv1 * 2.0 - 1.0, 0.0, 1.0);
+          gl_Position = vec4(aBakeUV * 2.0 - 1.0, 0.0, 1.0);
         }
       `,
       fragmentShader: `

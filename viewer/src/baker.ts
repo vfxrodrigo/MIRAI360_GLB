@@ -261,6 +261,7 @@ class MiraiGPUBaker {
 
     meshes.forEach((m) => {
       const bm = new THREE.Mesh(m.geometry, bakeMat);
+      bm.frustumCulled = false; // CRÍTICO: evita frustum culling ao rasterizar em espaço UV2!
       bm.matrixAutoUpdate = false;
       bm.matrix.copy(m.matrixWorld);
       bm.matrixWorld.copy(m.matrixWorld);

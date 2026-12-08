@@ -127,12 +127,19 @@ async function initWebGPUViewer() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.autoUpdate = false; // Static Shadow Bake: calcula 1 vez no loading e congela na GPU (60 FPS ao girar!)
-  renderer.shadowMap.needsUpdate = true;
   container.appendChild(renderer.domElement);
 
   function bakeStaticShadows() {
-    renderer.shadowMap.needsUpdate = true;
+    sunLight.shadow.autoUpdate = false;
+    sunLight.shadow.needsUpdate = true;
+    activeLightSets.forEach((set) => {
+      set.lights.forEach((l) => {
+        if (l.castShadow) {
+          l.shadow.autoUpdate = false;
+          l.shadow.needsUpdate = true;
+        }
+      });
+    });
   }
 
   await renderer.init();

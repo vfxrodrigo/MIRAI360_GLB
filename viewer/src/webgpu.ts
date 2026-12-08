@@ -616,7 +616,7 @@ async function initWebGPUViewer() {
     const url = URL.createObjectURL(imgFile);
     new THREE.TextureLoader().load(url, (tex) => {
       URL.revokeObjectURL(url);
-      tex.flipY = true;
+      tex.flipY = false; // Padrão glTF / 3ds Max Corona Bake to Texture UV2
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.channel = 1; // UV2 (uv1)
       tex.needsUpdate = true;

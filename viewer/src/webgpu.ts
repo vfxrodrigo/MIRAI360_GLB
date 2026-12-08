@@ -722,29 +722,33 @@ async function initWebGPUViewer() {
     const half = maxDim * 0.85;
     const dist = maxDim * 1.6;
 
-    // 8 luzes direcionais em anel 360° (elevação ~52°) simulando Skylight suave com shadow maps congelados
-    const domeCount = 8;
-    const perLightIntensity = 1.6 / domeCount;
+    // 32 luzes direcionais em domo hemisférico 360° (espiral de Fibonacci) com shadow maps congelados
+    const domeCount = 32;
+    const perLightIntensity = 1.8 / domeCount;
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
     for (let i = 0; i < domeCount; i++) {
-      const angle = (i / domeCount) * Math.PI * 2;
-      const elev = i % 2 === 0 ? 0.85 : 1.15; // alterna altura para suavizar penumbras
+      // Distribuição uniforme no hemisfério superior (y de 0.25 a 0.98)
+      const y = 0.25 + ((i + 0.5) / domeCount) * 0.73;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = goldenAngle * i;
+
       const dl = new THREE.DirectionalLight(0xf1f5ff, perLightIntensity);
       dl.position.set(
-        center.x + Math.cos(angle) * dist,
-        center.y + dist * elev,
-        center.z + Math.sin(angle) * dist
+        center.x + Math.cos(theta) * r * dist,
+        center.y + y * dist,
+        center.z + Math.sin(theta) * r * dist
       );
       dl.target.position.copy(center);
       dl.castShadow = true;
-      dl.shadow.mapSize.set(1024, 1024);
+      dl.shadow.mapSize.set(512, 512);
       dl.shadow.camera.left = -half;
       dl.shadow.camera.right = half;
       dl.shadow.camera.top = half;
       dl.shadow.camera.bottom = -half;
       dl.shadow.camera.near = 0.5;
       dl.shadow.camera.far = dist * 4;
-      dl.shadow.bias = -0.0006;
+      dl.shadow.bias = -0.0008;
       dl.shadow.normalBias = 0.025;
       dl.shadow.radius = 4;
       dl.shadow.autoUpdate = false;
@@ -774,11 +778,24 @@ async function initWebGPUViewer() {
       cb(v);
     });
   };
+  const bindAOLayer = (sliderId: string, valId: string, chkId: string, u: typeof ao1Int) => {
+    const sl = document.getElementById(sliderId) as HTMLInputElement;
+    const out = document.getElementById(valId)!;
+    const chk = document.getElementById(chkId) as HTMLInputElement;
+    const sync = () => {
+      const v = parseFloat(sl.value);
+      out.textContent = chk.checked ? v.toFixed(2) : 'OFF';
+      u.value = chk.checked ? v : 0;
+    };
+    sl.addEventListener('input', sync);
+    chk.addEventListener('change', sync);
+  };
+
   bindRange('ctrl-gi', 'val-gi', (v) => (giIntensity.value = v));
-  bindRange('ctrl-ao1', 'val-ao1', (v) => (ao1Int.value = v));
-  bindRange('ctrl-ao2', 'val-ao2', (v) => (ao2Int.value = v));
-  bindRange('ctrl-ao3', 'val-ao3', (v) => (ao3Int.value = v));
-  bindRange('ctrl-ao4', 'val-ao4', (v) => (ao4Int.value = v));
+  bindAOLayer('ctrl-ao1', 'val-ao1', 'chk-ao1', ao1Int);
+  bindAOLayer('ctrl-ao2', 'val-ao2', 'chk-ao2', ao2Int);
+  bindAOLayer('ctrl-ao3', 'val-ao3', 'chk-ao3', ao3Int);
+  bindAOLayer('ctrl-ao4', 'val-ao4', 'chk-ao4', ao4Int);
   bindRange('ctrl-exposure', 'val-exposure', (v) => (renderer.toneMappingExposure = v));
   bindRange('ctrl-env', 'val-env', (v) => (scene.environmentIntensity = v));
   bindRange('ctrl-sun', 'val-sun', (v) => (sunLight.intensity = v));

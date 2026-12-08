@@ -159,25 +159,27 @@ COMO FUNCIONA:
             local ok = false
             try
             (
-                -- 1. Clona e junta tudo em 1 única malha combinada (preservando Multi/Sub-Object)
+                -- 1. Clona e junta tudo em 1 única malha combinada (Editable_Poly garantido, preservando Multi/Sub-Object)
                 LogStatus ("Clonando " + (geoSources.count as string) + " objetos em 1 Atlas único...") val:10
                 maxOps.cloneNodes geoSources cloneType:#copy newNodes:&clones
-                clones = for c in clones where (isValidNode c and superClassOf c == GeometryClass) collect c
-                if clones.count > 0 do InstanceMgr.MakeObjectsUnique clones #individual
+                clones = for c in clones where (isValidNode c and superClassOf c == GeometryClass and (canConvertTo c Editable_Poly)) collect c
+                if clones.count == 0 do throw "Nenhuma malha válida encontrada para combinar."
+                InstanceMgr.MakeObjectsUnique clones #individual
 
-                combinedMesh = clones[1]
+                combinedMesh = Editable_Mesh name:(baseName + "_AtlasMesh")
                 convertToPoly combinedMesh
-                combinedMesh.name = baseName + "_AtlasMesh"
 
-                for i = 2 to clones.count do
+                for i = 1 to clones.count do
                 (
                     try
                     (
                         convertToPoly clones[i]
-                        polyop.attach combinedMesh clones[i]
+                        if (polyop.getNumFaces clones[i]) > 0 do
+                            polyop.attach combinedMesh clones[i]
                     )
                     catch ()
                 )
+                if (polyop.getNumFaces combinedMesh) == 0 do throw "A malha combinada ficou sem faces."
 
                 -- 2. Gera 1 único UV Channel 2 global para o estande inteiro
                 LogStatus "Gerando UV Channel 2 (Atlas Global)..." val:30

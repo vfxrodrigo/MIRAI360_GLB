@@ -273,8 +273,25 @@ class MiraiGPUBaker {
       magFilter: THREE.LinearFilter,
     });
 
-    const depthRT = new THREE.WebGLRenderTarget(1024, 1024);
-    const depthMat = new THREE.MeshDepthMaterial();
+    const depthRT = new THREE.WebGLRenderTarget(1024, 1024, {
+      type: THREE.HalfFloatType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+    });
+    const depthMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        void main() {
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        void main() {
+          float d = gl_FragCoord.z;
+          gl_FragColor = vec4(d, d, d, 1.0);
+        }
+      `,
+      side: THREE.DoubleSide,
+    });
     shadowScene.overrideMaterial = depthMat;
 
     // Limpa o Atlas para 0 antes de acumular os passes aditivos
@@ -353,7 +370,7 @@ class MiraiGPUBaker {
 
     // Aplica o Lightmap Atlas imediatamente em toda a cena 3D!
     const lmTex = new THREE.CanvasTexture(exportCanvas);
-    lmTex.flipY = false;
+    lmTex.flipY = true; // readRenderTargetPixels retorna de baixo para cima
     lmTex.colorSpace = THREE.SRGBColorSpace;
     lmTex.channel = 1; // UV2
     lmTex.needsUpdate = true;

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mirai360 — GPU Lightmap Baker (Auto-Atlas UV2)</title>
+  </head>
+  <body>
+    <div id="canvas-container"></div>
+
+    <header class="hud-brand">
+      <div class="brand-title">MIRAI<span>360</span> · <span style="color:#f59e0b">GPU Baker</span></div>
+      <div id="scene-name" class="scene-name">Arraste um .glb + _metadata.json para assar o Lightmap</div>
+    </header>
+
+    <nav class="hud-toolbar" aria-label="Controles Baker">
+      <a href="/webgpu.html" class="tool-btn" style="text-decoration:none">← WebGPU Viewer</a>
+      <div class="divider"></div>
+      <button id="btn-open-file" class="tool-btn">Abrir GLB + JSON</button>
+      <button id="btn-run-bake" class="tool-btn active">Assar Lightmap GPU</button>
+      <button id="btn-download-lm" class="tool-btn" disabled>Baixar Lightmap (.png)</button>
+      <button id="btn-download-glb" class="tool-btn" disabled>Baixar Cena (.glb com UV2)</button>
+      <input id="file-input" type="file" accept=".glb,.gltf,.json" multiple hidden />
+    </nav>
+
+    <aside id="settings-panel" class="hud-panel settings-panel">
+      <div class="panel-header">Configuração do Bake GPU</div>
+
+      <label class="control-row">
+        <span>Resolução do Atlas</span>
+        <select id="ctrl-atlas-res">
+          <option value="1024">1024 × 1024 (Rápido)</option>
+          <option value="2048" selected>2048 × 2048 (Produção)</option>
+        </select>
+      </label>
+
+      <label class="control-row">
+        <span>Passes Skylight 180° <strong id="val-passes">32</strong></span>
+        <input id="ctrl-passes" type="range" min="8" max="64" step="8" value="32" />
+      </label>
+
+      <label class="control-row">
+        <span>Intensidade Lightmap <strong id="val-lm-int">1.20</strong></span>
+        <input id="ctrl-lm-int" type="range" min="0" max="3.0" step="0.05" value="1.2" />
+      </label>
+
+      <div id="atlas-preview-wrap" style="margin-top:10px; display:none;">
+        <div class="panel-header" style="margin-bottom:6px;">Preview do Atlas Lightmap</div>
+        <canvas id="atlas-preview" width="220" height="220" style="width:100%; border-radius:8px; border:1px solid rgba(255,255,255,0.15); background:#000;"></canvas>
+      </div>
+
+      <div id="scene-stats" class="scene-stats"></div>
+    </aside>
+
+    <div id="drop-overlay" class="drop-overlay" hidden>
+      <div class="drop-box">
+        <div class="drop-title">Solte seu .GLB + _metadata.json aqui</div>
+        <div class="drop-sub">Auto-Atlas UV2 + Bake de Skylight 180° na GPU em segundos</div>
+      </div>
+    </div>
+
+    <div id="loading-overlay" class="loading-overlay" hidden>
+      <div class="spinner"></div>
+      <div id="loading-text">Processando...</div>
+    </div>
+
+    <script type="module" src="/src/baker.ts"></script>
+  </body>
+</html>

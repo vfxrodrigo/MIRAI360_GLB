@@ -611,10 +611,42 @@ async function initWebGPUViewer() {
     bakeStaticShadows();
   }
 
+  function applyAtlasLightmapFile(imgFile: File) {
+    if (!currentRoot) return;
+    const url = URL.createObjectURL(imgFile);
+    new THREE.TextureLoader().load(url, (tex) => {
+      URL.revokeObjectURL(url);
+      tex.flipY = true;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.channel = 1; // UV2 (uv1)
+      tex.needsUpdate = true;
+      currentRoot!.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.geometry.attributes.uv1 && mesh.geometry.attributes.uv) {
+          mesh.geometry.setAttribute('uv1', mesh.geometry.attributes.uv);
+        }
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => {
+          if (m && 'lightMap' in m && !m.transparent) {
+            const std = m as THREE.MeshStandardMaterial;
+            std.lightMap = tex;
+            std.lightMapIntensity = 1.6;
+            std.needsUpdate = true;
+          }
+        });
+      });
+      // Reduz a luz artificial para destacar o Lightmap Skylight assado
+      sunLight.intensity = 0.35;
+      sceneNameEl.textContent = `${sceneNameEl.textContent?.split(' · ')[0] || 'Cena'} · Lightmap Atlas Ativo`;
+    });
+  }
+
   function loadFiles(files: FileList | File[]) {
     const arr = Array.from(files);
     const glb = arr.find((f) => f.name.toLowerCase().endsWith('.glb') || f.name.toLowerCase().endsWith('.gltf'));
     const json = arr.find((f) => f.name.toLowerCase().endsWith('.json'));
+    const lmImg = arr.find((f) => /\.(png|jpe?g|webp)$/i.test(f.name));
 
     if (glb) {
       loadingText.textContent = `Carregando ${glb.name}...`;
@@ -633,6 +665,7 @@ async function initWebGPUViewer() {
           setRoot(gltf.scene, glb.name);
           applyNativeMaterialPresets(gltf.scene);
           if (json) json.text().then((t) => applyMetadata(JSON.parse(t) as MiraiMetadata));
+          if (lmImg) applyAtlasLightmapFile(lmImg);
           loadingOverlay.hidden = true;
         },
         undefined,
@@ -641,8 +674,9 @@ async function initWebGPUViewer() {
           loadingOverlay.hidden = true;
         }
       );
-    } else if (json) {
-      json.text().then((t) => applyMetadata(JSON.parse(t) as MiraiMetadata));
+    } else {
+      if (json) json.text().then((t) => applyMetadata(JSON.parse(t) as MiraiMetadata));
+      if (lmImg) applyAtlasLightmapFile(lmImg);
     }
   }
 

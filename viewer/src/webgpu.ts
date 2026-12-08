@@ -521,7 +521,7 @@ async function initWebGPUViewer() {
     }
 
     const setMap = new Map<string, LightSetControl>();
-    const MAX_SHADOW_SPOTS = 12; // Limite seguro de shadow maps simultâneos em WebGPU
+    const MAX_SHADOW_SPOTS = 4; // Reserva slots de shadow map para o Skylight GPU Dome (limite WebGPU: 16 texturas/stage)
     let shadowCount = 0;
 
     meta.lights.forEach((l) => {
@@ -722,14 +722,15 @@ async function initWebGPUViewer() {
     const half = maxDim * 0.85;
     const dist = maxDim * 1.6;
 
-    // 32 luzes direcionais em domo hemisférico 360° (espiral de Fibonacci) com shadow maps congelados
-    const domeCount = 32;
+    // Domo hemisférico de 180° (horizonte a horizonte, igual à cúpula do 3ds Max):
+    // 16 luzes direcionais no hemisfério superior; 8 com shadow map congelado (respeita limite de 16 texturas do WebGPU!)
+    const domeCount = 16;
     const perLightIntensity = 1.8 / domeCount;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
     for (let i = 0; i < domeCount; i++) {
-      // Distribuição uniforme no hemisfério superior (y de 0.25 a 0.98)
-      const y = 0.25 + ((i + 0.5) / domeCount) * 0.73;
+      // Meio hemisfério (180°): y de 0.12 (quase horizonte) até 0.99 (topo da cúpula)
+      const y = 0.12 + ((i + 0.5) / domeCount) * 0.87;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = goldenAngle * i;
 
@@ -740,19 +741,23 @@ async function initWebGPUViewer() {
         center.z + Math.sin(theta) * r * dist
       );
       dl.target.position.copy(center);
-      dl.castShadow = true;
-      dl.shadow.mapSize.set(512, 512);
-      dl.shadow.camera.left = -half;
-      dl.shadow.camera.right = half;
-      dl.shadow.camera.top = half;
-      dl.shadow.camera.bottom = -half;
-      dl.shadow.camera.near = 0.5;
-      dl.shadow.camera.far = dist * 4;
-      dl.shadow.bias = -0.0008;
-      dl.shadow.normalBias = 0.025;
-      dl.shadow.radius = 4;
-      dl.shadow.autoUpdate = false;
-      dl.shadow.needsUpdate = true;
+
+      // Metade das luzes do domo (8) projeta sombras suaves congeladas para ficar dentro do limite do WebGPU
+      if (i % 2 === 0) {
+        dl.castShadow = true;
+        dl.shadow.mapSize.set(1024, 1024);
+        dl.shadow.camera.left = -half;
+        dl.shadow.camera.right = half;
+        dl.shadow.camera.top = half;
+        dl.shadow.camera.bottom = -half;
+        dl.shadow.camera.near = 0.5;
+        dl.shadow.camera.far = dist * 4;
+        dl.shadow.bias = -0.0008;
+        dl.shadow.normalBias = 0.025;
+        dl.shadow.radius = 4;
+        dl.shadow.autoUpdate = false;
+        dl.shadow.needsUpdate = true;
+      }
 
       skylightDomeGroup.add(dl);
       skylightDomeGroup.add(dl.target);

@@ -746,7 +746,7 @@ async function initWebGPUViewer() {
       return;
     }
 
-    const bvh = new MeshBVH(merged, { maxLeafTris: 10 });
+    const bvh = new MeshBVH(merged);
 
     // 16 direções estratificadas no hemisfério superior (Skylight 360°)
     const rayDirs: THREE.Vector3[] = [];

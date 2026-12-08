@@ -127,7 +127,13 @@ async function initWebGPUViewer() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = false; // Static Shadow Bake: calcula 1 vez no loading e congela na GPU (60 FPS ao girar!)
+  renderer.shadowMap.needsUpdate = true;
   container.appendChild(renderer.domElement);
+
+  function bakeStaticShadows() {
+    renderer.shadowMap.needsUpdate = true;
+  }
 
   await renderer.init();
   const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean })?.isWebGPUBackend === true;
@@ -277,6 +283,7 @@ async function initWebGPUViewer() {
       sunLight.shadow.camera.top = half;
       sunLight.shadow.camera.bottom = -half;
       sunLight.shadow.camera.updateProjectionMatrix();
+      bakeStaticShadows();
     }
 
     let meshes = 0;
@@ -417,6 +424,7 @@ async function initWebGPUViewer() {
         set.lights.forEach((l) => (l.visible = on));
         set.emitters.forEach((e) => (e.visible = on));
         set.sprites.forEach((s) => (s.visible = on));
+        bakeStaticShadows();
       });
       header.appendChild(title);
       header.appendChild(toggle);
@@ -464,6 +472,7 @@ async function initWebGPUViewer() {
         valCone.textContent = `${Math.round(deg)}°`;
         const rad = THREE.MathUtils.degToRad(deg);
         set.lights.forEach((l) => (l.angle = rad));
+        bakeStaticShadows();
       });
       rowCone.appendChild(spanCone);
       rowCone.appendChild(inpCone);
@@ -500,6 +509,8 @@ async function initWebGPUViewer() {
     }
 
     const setMap = new Map<string, LightSetControl>();
+    const MAX_SHADOW_SPOTS = 12; // Limite seguro de shadow maps simultâneos em WebGPU
+    let shadowCount = 0;
 
     meta.lights.forEach((l) => {
       const groupId = l.instanceGroup || `Unique_${l.name}`;
@@ -515,6 +526,14 @@ async function initWebGPUViewer() {
       const spot = new THREE.SpotLight(col, baseInt, 22, THREE.MathUtils.degToRad(coneDeg), 0.55, 1.6);
       spot.position.copy(pos);
       spot.target.position.copy(pos).add(dir.clone().multiplyScalar(3.0));
+      if (shadowCount < MAX_SHADOW_SPOTS) {
+        spot.castShadow = true;
+        spot.shadow.mapSize.set(1024, 1024);
+        spot.shadow.bias = -0.0005;
+        spot.shadow.normalBias = 0.02;
+        spot.shadow.radius = 3;
+        shadowCount++;
+      }
       metadataLightsGroup.add(spot);
       metadataLightsGroup.add(spot.target);
 
@@ -577,6 +596,7 @@ async function initWebGPUViewer() {
 
     activeLightSets = Array.from(setMap.values());
     renderLightSetsUI();
+    bakeStaticShadows();
   }
 
   function loadFiles(files: FileList | File[]) {
@@ -668,6 +688,9 @@ async function initWebGPUViewer() {
   btnLights.addEventListener('click', () => {
     lightsPanel.hidden = !lightsPanel.hidden;
     btnLights.classList.toggle('active', !lightsPanel.hidden);
+  });
+  document.getElementById('btn-bake-shadows')!.addEventListener('click', () => {
+    bakeStaticShadows();
   });
   document.getElementById('btn-fullscreen')!.addEventListener('click', () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});

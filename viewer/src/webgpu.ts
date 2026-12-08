@@ -18,6 +18,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { MeshBVH } from 'three-mesh-bvh';
 import './style.css';
 
 interface MiraiLightMeta {
@@ -698,6 +700,148 @@ async function initWebGPUViewer() {
   });
   document.getElementById('btn-bake-shadows')!.addEventListener('click', () => {
     bakeStaticShadows();
+  });
+
+  // ============================================================================
+  // SKYLIGHT 3D VERTEX BAKE (1× no loading -> iluminação estática 360° a 60 FPS)
+  // ============================================================================
+  async function bakeStaticSkylight() {
+    if (!currentRoot) return;
+    loadingOverlay.hidden = false;
+    loadingText.textContent = 'Montando BVH 3D para Skylight Bake...';
+    await new Promise((r) => setTimeout(r, 30));
+
+    currentRoot.updateMatrixWorld(true);
+    const opaqueMeshes: THREE.Mesh[] = [];
+    const worldGeoms: THREE.BufferGeometry[] = [];
+
+    currentRoot.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      // Pula vidros/transparentes no Skylight Bake
+      if (mats.some((m) => m && m.transparent)) return;
+      if (!mesh.geometry?.attributes?.position) return;
+
+      opaqueMeshes.push(mesh);
+      const cloned = mesh.geometry.clone();
+      const nonIdx = cloned.index ? cloned.toNonIndexed() : cloned;
+      nonIdx.applyMatrix4(mesh.matrixWorld);
+      // Mantém apenas position para o BVH ser leve e rápido
+      for (const key of Object.keys(nonIdx.attributes)) {
+        if (key !== 'position') nonIdx.deleteAttribute(key);
+      }
+      worldGeoms.push(nonIdx);
+    });
+
+    if (worldGeoms.length === 0) {
+      loadingOverlay.hidden = true;
+      return;
+    }
+
+    const merged = mergeGeometries(worldGeoms, false);
+    worldGeoms.forEach((g) => g.dispose());
+    if (!merged) {
+      loadingOverlay.hidden = true;
+      return;
+    }
+
+    const bvh = new MeshBVH(merged, { maxLeafTris: 10 });
+
+    // 16 direções estratificadas no hemisfério superior (Skylight 360°)
+    const rayDirs: THREE.Vector3[] = [];
+    const rings = 4;
+    const sectors = 4;
+    for (let r = 0; r < rings; r++) {
+      const phi = ((r + 0.5) / rings) * (Math.PI * 0.48);
+      for (let s = 0; s < sectors; s++) {
+        const theta = ((s + 0.5) / sectors) * Math.PI * 2 + r * 0.4;
+        rayDirs.push(new THREE.Vector3(Math.sin(phi) * Math.cos(theta), Math.cos(phi), Math.sin(phi) * Math.sin(theta)).normalize());
+      }
+    }
+
+    const box = new THREE.Box3().setFromObject(currentRoot);
+    const maxDist = Math.max(box.getSize(new THREE.Vector3()).length() * 0.35, 2.5);
+    const ray = new THREE.Ray();
+    const vPos = new THREE.Vector3();
+    const vNorm = new THREE.Vector3();
+    const normalMatrix = new THREE.Matrix3();
+    const tangent = new THREE.Vector3();
+    const bitangent = new THREE.Vector3();
+    const worldDir = new THREE.Vector3();
+
+    let totalVerts = 0;
+    opaqueMeshes.forEach((m) => (totalVerts += m.geometry.attributes.position.count));
+    let doneVerts = 0;
+    let lastYield = performance.now();
+
+    for (const mesh of opaqueMeshes) {
+      const geom = mesh.geometry;
+      if (!geom.attributes.normal) geom.computeVertexNormals();
+      const posAttr = geom.attributes.position;
+      const normAttr = geom.attributes.normal;
+      const count = posAttr.count;
+      const colors = new Float32Array(count * 3);
+      normalMatrix.getNormalMatrix(mesh.matrixWorld);
+
+      for (let i = 0; i < count; i++) {
+        vPos.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld);
+        vNorm.fromBufferAttribute(normAttr, i).applyMatrix3(normalMatrix).normalize();
+
+        // Base ortonormal ao redor da normal do vértice
+        const up = Math.abs(vNorm.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+        tangent.crossVectors(up, vNorm).normalize();
+        bitangent.crossVectors(vNorm, tangent).normalize();
+
+        let visibleHits = 0;
+        for (let r = 0; r < rayDirs.length; r++) {
+          const d = rayDirs[r];
+          worldDir
+            .set(0, 0, 0)
+            .addScaledVector(tangent, d.x)
+            .addScaledVector(vNorm, d.y)
+            .addScaledVector(bitangent, d.z)
+            .normalize();
+
+          ray.origin.copy(vPos).addScaledVector(vNorm, 0.015);
+          ray.direction.copy(worldDir);
+
+          const hit = bvh.raycastFirst(ray, THREE.DoubleSide, 0.005, maxDist);
+          if (!hit) visibleHits++;
+        }
+
+        // Visibilidade suave da Skylight (0.22 nos cantos profundos até 1.0 aberto)
+        const sky = 0.22 + 0.78 * (visibleHits / rayDirs.length);
+        colors[i * 3] = sky;
+        colors[i * 3 + 1] = sky;
+        colors[i * 3 + 2] = sky;
+        doneVerts++;
+
+        if (i % 512 === 0 && performance.now() - lastYield > 25) {
+          const pct = Math.round((doneVerts / totalVerts) * 100);
+          loadingText.textContent = `Assando Skylight 3D (Estática)... ${pct}%`;
+          await new Promise((res) => setTimeout(res, 0));
+          lastYield = performance.now();
+        }
+      }
+
+      geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      mats.forEach((m) => {
+        if (m) {
+          m.vertexColors = true;
+          m.needsUpdate = true;
+        }
+      });
+    }
+
+    merged.dispose();
+    loadingOverlay.hidden = true;
+    bakeStaticShadows();
+  }
+
+  document.getElementById('btn-bake-skylight')!.addEventListener('click', () => {
+    bakeStaticSkylight();
   });
   document.getElementById('btn-fullscreen')!.addEventListener('click', () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});

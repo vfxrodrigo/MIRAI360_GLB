@@ -407,7 +407,8 @@ async function initWebGPUViewer() {
       const header = document.createElement('label');
       header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; font-size:12px; font-weight:600; margin-bottom:8px; cursor:pointer;';
       const title = document.createElement('span');
-      title.textContent = `${set.label} (${set.lights.length})`;
+      const isHiddenLight = set.emitters.length === 0;
+      title.textContent = `${set.label} (${set.lights.length})${isHiddenLight ? ' · invisível' : ''}`;
       const toggle = document.createElement('input');
       toggle.type = 'checkbox';
       toggle.checked = true;

@@ -780,10 +780,10 @@ RECURSOS CONSOLIDADOS v2.0.0:
             local ok = false
             try
             (
-                LogStatus "Preparando clones não-destrutivos..." val:10
+                LogStatus "Preparando clones não-destrutivos (Geometria + Splines Renderizáveis/LEDs)..." val:10
                 local geoSources = for n in sourceNodes where (
-                    superClassOf n == GeometryClass and
-                    (not chk_skip_non_renderable.checked or n.renderable)
+                    (superClassOf n == GeometryClass and (not chk_skip_non_renderable.checked or n.renderable)) or
+                    (superClassOf n == shape and isProperty n #render_renderable and n.render_renderable == true and (not chk_skip_non_renderable.checked or n.renderable))
                 ) collect n
 
                 local clones = #()
@@ -792,6 +792,11 @@ RECURSOS CONSOLIDADOS v2.0.0:
                     maxOps.cloneNodes geoSources cloneType:#copy newNodes:&clones
                     tempNodesToDelete = clones
                     InstanceMgr.MakeObjectsUnique clones #individual
+                    -- Converte Splines renderizáveis (ex.: fitas de LED com LightMtl) em Mesh real para o GLTF_Export
+                    for c in clones where (superClassOf c == shape) do
+                    (
+                        try (convertToMesh c) catch ()
+                    )
                 )
 
                 -- Proxies

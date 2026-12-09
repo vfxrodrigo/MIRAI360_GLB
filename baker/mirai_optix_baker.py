@@ -186,15 +186,23 @@ def main():
     # Garante UV2 ("LightmapUV") ativa na malha combinada
     if len(combined.data.uv_layers) == 0:
         combined.data.uv_layers.new(name="UVMap")
+    uv1 = combined.data.uv_layers[0]
     uv2 = combined.data.uv_layers.get("LightmapUV") or combined.data.uv_layers.new(name="LightmapUV")
     combined.data.uv_layers.active = uv2
     combined.data.uv_layers.active_index = combined.data.uv_layers.find(uv2.name)
+    uv2.active_render = True
 
-    # Gera Atlas UV2 global para 100% do estande
-    print("[Mirai360 OptiX Baker] Gerando Atlas UV2 global na malha combinada...")
+    # Gera Atlas UV2 global para 100% das faces (lightmap_pack funciona 100% em --background!)
+    print("[Mirai360 OptiX Baker] Gerando Atlas UV2 global (Lightmap Pack)...")
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
-    bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.004, scale_to_bounds=True)
+    bpy.ops.uv.lightmap_pack(
+        PREF_CONTEXT='ALL_FACES',
+        PREF_PACK_IN_ONE=True,
+        PREF_NEW_UVLAYER=False,
+        PREF_BOX_DIV=48,
+        PREF_MARGIN_DIV=0.1,
+    )
     bpy.ops.object.mode_set(mode='OBJECT')
 
     # Injeta nó de destino (lm_img) em todos os materiais da malha combinada
@@ -223,6 +231,10 @@ def main():
     lm_img.file_format = 'PNG'
     lm_img.save()
     print(f"[Mirai360 OptiX Baker] Lightmap salvo em: {out_lm_path}")
+
+    # Restaura UV1 como ativa de render para o glTF exportar texturas no UV1 e LightmapUV no UV2
+    uv1.active_render = True
+    combined.data.uv_layers.active = uv1
 
     # Exporta .GLB já com UV2 ("LightmapUV") embutido
     bpy.ops.export_scene.gltf(

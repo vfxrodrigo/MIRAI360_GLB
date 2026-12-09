@@ -210,9 +210,10 @@ def main():
             nt.nodes.active = tex_node
 
     # 1 ÚNICO BAKE NA GPU (Cycles OptiX + AI Denoiser) para TODAS as malhas selecionadas!
+    # CRÍTICO: use_clear = False para que cada objeto NÃO apague os objetos anteriores no Atlas!
     print(f"[Mirai360 OptiX Baker] Assando Atlas {atlas_res}x{atlas_res} ({samples} samples) na RTX...")
-    bpy.context.scene.render.bake.margin = 8
-    bpy.context.scene.render.bake.use_clear = True
+    bpy.context.scene.render.bake.margin = 4
+    bpy.context.scene.render.bake.use_clear = False
     bpy.ops.object.bake(type='DIFFUSE', pass_filter={'DIRECT', 'INDIRECT'})
 
     lm_img.filepath_raw = out_lm_path

@@ -173,47 +173,50 @@ def main():
     lm_img = bpy.data.images.new(name="Mirai_Lightmap_Atlas", width=atlas_res, height=atlas_res, alpha=False)
     lm_img.colorspace_settings.name = 'sRGB'
 
-    # Garante UV2 ("LightmapUV") em todas as malhas + nó Image Texture selecionado para o Bake
+    # Junta TODAS as malhas em 1 ÚNICA malha combinada ANTES do UV2 e do Bake!
+    # Isso faz: (1) Smart UV Project mapear 100% do estande no Atlas, (2) Cycles OptiX rodar 1 único bake (~10x mais rápido!)
     bpy.ops.object.select_all(action='DESELECT')
     for obj in meshes:
         obj.select_set(True)
-        if len(obj.data.uv_layers) == 0:
-            obj.data.uv_layers.new(name="UVMap")
-        uv2 = obj.data.uv_layers.get("LightmapUV") or obj.data.uv_layers.new(name="LightmapUV")
-        obj.data.uv_layers.active = uv2
-        obj.data.uv_layers.active_index = obj.data.uv_layers.find(uv2.name)
-
     bpy.context.view_layer.objects.active = meshes[0]
+    bpy.ops.object.join()
+    combined = bpy.context.view_layer.objects.active
+    combined.name = f"{base_name}_AtlasMesh"
 
-    # Gera Atlas UV2 único para TODAS as malhas juntas (Multi-Object Edit Mode -> Smart UV Project!)
-    print("[Mirai360 OptiX Baker] Gerando Atlas UV2 global para todas as malhas...")
+    # Garante UV2 ("LightmapUV") ativa na malha combinada
+    if len(combined.data.uv_layers) == 0:
+        combined.data.uv_layers.new(name="UVMap")
+    uv2 = combined.data.uv_layers.get("LightmapUV") or combined.data.uv_layers.new(name="LightmapUV")
+    combined.data.uv_layers.active = uv2
+    combined.data.uv_layers.active_index = combined.data.uv_layers.find(uv2.name)
+
+    # Gera Atlas UV2 global para 100% do estande
+    print("[Mirai360 OptiX Baker] Gerando Atlas UV2 global na malha combinada...")
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.004, scale_to_bounds=True)
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    # Injeta nó de destino (lm_img) em todos os materiais da cena
+    # Injeta nó de destino (lm_img) em todos os materiais da malha combinada
     processed_mats = set()
-    for obj in meshes:
-        if not obj.data.materials:
-            mat = bpy.data.materials.new(name=f"Mat_{obj.name}")
-            mat.use_nodes = True
-            obj.data.materials.append(mat)
-        for mat in obj.data.materials:
-            if not mat or mat in processed_mats:
-                continue
-            processed_mats.add(mat)
-            mat.use_nodes = True
-            nt = mat.node_tree
-            tex_node = nt.nodes.new('ShaderNodeTexImage')
-            tex_node.image = lm_img
-            nt.nodes.active = tex_node
+    if not combined.data.materials:
+        mat = bpy.data.materials.new(name="Mat_Default")
+        mat.use_nodes = True
+        combined.data.materials.append(mat)
+    for mat in combined.data.materials:
+        if not mat or mat in processed_mats:
+            continue
+        processed_mats.add(mat)
+        mat.use_nodes = True
+        nt = mat.node_tree
+        tex_node = nt.nodes.new('ShaderNodeTexImage')
+        tex_node.image = lm_img
+        nt.nodes.active = tex_node
 
-    # 1 ÚNICO BAKE NA GPU (Cycles OptiX + AI Denoiser) para TODAS as malhas selecionadas!
-    # CRÍTICO: use_clear = False para que cada objeto NÃO apague os objetos anteriores no Atlas!
+    # 1 ÚNICO BAKE NA GPU (Cycles OptiX + AI Denoiser) para o estande inteiro!
     print(f"[Mirai360 OptiX Baker] Assando Atlas {atlas_res}x{atlas_res} ({samples} samples) na RTX...")
     bpy.context.scene.render.bake.margin = 4
-    bpy.context.scene.render.bake.use_clear = False
+    bpy.context.scene.render.bake.use_clear = True
     bpy.ops.object.bake(type='DIFFUSE', pass_filter={'DIRECT', 'INDIRECT'})
 
     lm_img.filepath_raw = out_lm_path

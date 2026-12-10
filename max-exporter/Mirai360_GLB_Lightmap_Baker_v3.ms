@@ -506,10 +506,11 @@ O QUE ESTE SCRIPT FAZ:
                 if geoSources.count > 0 do
                 (
                     maxOps.cloneNodes geoSources cloneType:#copy newNodes:&clones
-                    InstanceMgr.MakeObjectsUnique clones #individual
+                    clones = for c in clones where (isValidNode c and superClassOf c == GeometryClass) collect c
+                    if clones.count > 0 do InstanceMgr.MakeObjectsUnique clones #individual
                     -- Renomeia clones com nomes sanitizados estáveis para casar 100% com o JSON no Viewer
                     for i = 1 to clones.count do
-                        clones[i].name = (SanitizeName geoSources[i].name) + "_" + (i as string)
+                        clones[i].name = (SanitizeName clones[i].name) + "_" + (i as string)
                 )
 
                 -- 1. UV2 + Lightmap Bake ANTES de converter para glTFMaterial (usa iluminação real do Corona/V-Ray!)

@@ -345,6 +345,11 @@ class MiraiGLBViewer {
     this.orbit.dampingFactor = 0.06;
     this.orbit.maxDistance = 300;
     this.orbit.target.set(0, 1.3, 0);
+    this.orbit.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     this.orbit.addEventListener('change', () => {
       if (this.pathTracerEnabled) this.pathTracer.updateCamera();
     });

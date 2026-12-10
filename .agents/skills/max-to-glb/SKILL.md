@@ -76,22 +76,31 @@ Estas regras evitam bugs reais já comprovados em cenas grandes de estandes/arqu
 
 ### Etapa B — Conversão de Materiais (`Corona` / `V-Ray` → `glTFMaterial`)
 - **Multi/Sub-Object:** preservar todos os IDs de face; preencher slots vazios com `glTFMaterial` padrão (`Empty_Sub_<i>`) para impedir reindexação pelo `GLTF_Export`.
-- **Glossiness → Roughness:** inverter valores e mapas (`1.0 - v`).
-- **Vidro (Transmission PBR):** detectar refração/IOR e ativar `transmission` no `glTFMaterial` (evitando sombras opacas).
-- **Folhagens / Recortes:** usar cutout (`alphaTest`) para mapas de opacidade.
-- **Lightboxes / Telas (`CoronaLightMtl` / Self-Illumination):** arte no `BaseColor` + emissão calibrada (~35%) para não estourar branco no Tone Mapping/Bloom.
-- **Mapas Procedurais / Crop / Composite:** auto-bake via `renderMap` para PNG/JPG.
-- **Sanitização de Texturas:** localizar e copiar texturas para pasta limpa usando apenas `[a-zA-Z0-9_-]`, convertendo `.tif` para `.jpg`/`.png`.
+- **Descoberta Crítica — Glossiness vs Roughness no `CoronaPhysicalMtl` (Corona 14+):**
+  - O padrão glTF 2.0 / WebGPU usa sempre **Roughness** (`0 = espelho`, `1 = fosco`).
+  - No `_CoronaPhysicalMtl`, quando `roughnessMode == 1` (**Modo Glossiness**), o Corona armazena o valor de **Glossiness** dentro da propriedade `#baseRoughness` (`0.0 = 100% fosco/carpete`, `1.0 = espelho/vidro`)! Se não inverter (`1.0 - origMat.baseRoughness`), o carpete vira espelho e o vidro/metal fica fosco.
+  - Mapas de Glossiness (`baseRoughnessTexmap` com `roughnessMode == 1`, `texmapReflectGlossiness` no Corona Legacy, e `texmap_reflectionGlossiness` no V-Ray com `brdf_useRoughness == false`) devem ter seus pixels **invertidos fisicamente** (`255 - c.r`) em um PNG `_rough_inv.png`.
+- **Descoberta Crítica — Transparência e Opacidade no `glTFMaterial` (3ds Max 2024):**
+  - Índices reais de `gMat.alphaMode` no 3ds Max 2024: **`1 = OPAQUE`**, **`2 = MASK`**, **`3 = BLEND`** (não tem propriedade `#alpha` escalar!).
+  - O slot `gMat.AlphaMap` do `GLTF_Export` lê a **escala de cinza RGB (canal R)** da imagem (`0 = preto = transparente`, `255 = branco = opaco`), e **NÃO** o canal Alpha de um PNG!
+  - É obrigatório aplicar **linearização Gamma 2.2** (`lum = (pow lumRaw 2.2) * opScalar`) ao gerar o `_gray_alpha.png` (com `reuseCache: false` para refletir ajustes em `CoronaColor` / `CoronaBitmap`), e garantir que `gMat.baseColorMap` tenha a **mesma resolução `w × h`** do `AlphaMap` (evitando downscale para 4×4 pelo `GLTF_Export`).
+  - **Object Properties → Visibility (`< 1.0`):** o `GLTF_Export` nativo ignora `(getVisController node).value`. Para suportar transparência por objeto, clonar o `glTFMaterial`, aplicar `alphaMode = 3` (`BLEND`) + `AlphaMap` sólido com o valor de `visCtrl.value` e restaurar `clone.visibility = true` no clone temporário.
+- **Vidro (Transmission / Blend PBR):** detectar refração/IOR e registrar em `materialPresets.glass` + `alphaMode = 3` (`BLEND`).
+- **Lightboxes / Telas / Fitas de LED (`CoronaLightMtl` + Renderable Splines):**
+  - Converter splines renderizáveis (`superClassOf c == shape` com `renderable == true` e `enableInRenderer == true`) em malha real via `convertToMesh` nos clones antes do `GLTF_Export`.
+  - Arte no `BaseColor` + emissão calibrada (~35%) + registro em `emissiveMaterials`.
+- **Mapas Procedurais / Crop Físico (`Cropping/Placement`):** detectar `apply/clipu..h` (`Bitmaptexture`) e `cropOn/cropU..H` (`CoronaBitmap`) e recortar fisicamente em `_crop.png` via `pasteBitmap`; procedurais via `renderMap`.
+- **Sanitização de Texturas:** localizar e copiar texturas para pasta limpa usando apenas `[a-zA-Z0-9_-]`.
 
 ### Etapa C — Metadados & Exportação Nativa
-- Converter temperatura de cor das luzes (**Kelvin 1000K–12000K → RGB**, Tanner Helland) e identificar luzes por handle (`superClassOf == light`), nunca por nome fixo.
-- Exportar `<nome>_metadata.json` com luzes, câmeras (incluindo câmeras livres sem `target`) e relatório de estatísticas.
+- Converter temperatura de cor das luzes (**Kelvin 1000K–12000K → RGB**, Tanner Helland), formato real (`sphere`, `rectangle`, `disc`, `cylinder`), `width`, `height`, `coneAngle`, `visible` (exportando também luzes invisíveis para controle ao vivo no Viewer!) e agrupar instâncias por `baseObject` handle (`LSet_<handle>`).
+- **Câmeras Físicas (`PhysicalCamera`):** quando `specify_fov == false`, calcular o **FOV Horizontal** exato pela lente física: `2.0 * atan(film_width_mm / (2.0 * focal_length_mm))` (no Viewer Three.js, converter `Horizontal FOV → Vertical FOV` pelo `camera.aspect`).
+- Exportar `<nome>_metadata.json` com `bboxMin`/`bboxMax`, luzes, `emissiveMaterials`, `materialPresets` e câmeras.
 - Exportar o `.glb` nativamente:
   ```maxscript
   exportFile exportFilePath #noPrompt selectedOnly:true using:GLTF_Export
   ```
 
-### Etapa D — Evolução Planejada: Lightmap Bake (Estilo Shapespark)
-1. Geração automática de **UV Channel 2** (unwrapped sem sobreposição) em malhas arquitetônicas estáticas.
-2. Bake de iluminação global (Corona `Bake to Texture` / V-Ray `LightingMap` ou `CompleteMap`).
-3. Associação do `lightMap` no `.glb` / metadata para renderização instantânea no **Mirai360 GLB Viewer** (`viewer/`).
+### Etapa D — Lightmap Bake RTX OptiX (`baker/`)
+1. Empacotamento ultrarrápido de **UV Channel 2 (`LightmapUV`) via NumPy** (~0,5s para 4,5M+ triângulos com **Box Projection 6 lados** `+X, -X, +Y, -Y, +Z, -Z` sem usar `Smart UV Project` de CPU).
+2. União em malha única (`bpy.ops.object.join()`) + **1 único Bake Cycles OptiX + AI Denoiser** na GPU RTX (Bforartists / Blender) em `<nome>_lightmap_atlas.png` + `<nome>_baked_uv2.glb`.

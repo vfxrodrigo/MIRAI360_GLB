@@ -21,6 +21,7 @@
       <button id="btn-reset-view" class="tool-btn">Enquadrar</button>
       <button id="btn-toggle-settings" class="tool-btn active">Ajustes GI</button>
       <button id="btn-toggle-lights" class="tool-btn">Luzes</button>
+      <button id="btn-toggle-cameras" class="tool-btn">Câmeras</button>
       <button id="btn-bake-skylight" class="tool-btn" title="Ativar/Desativar Domo Skylight 360° na GPU (sombras congeladas, ~1s)">Skylight GPU</button>
       <button id="btn-bake-shadows" class="tool-btn" title="Recalcular e congelar sombras estáticas das luzes">Atualizar Sombras</button>
       <button id="btn-fullscreen" class="tool-btn">Tela Cheia</button>
@@ -71,18 +72,28 @@
       </label>
 
       <label class="control-row">
+        <span>Força Lightmap <strong id="val-lm">1.20</strong></span>
+        <input id="ctrl-lm" type="range" min="0" max="3.0" step="0.05" value="1.20" />
+      </label>
+
+      <label class="control-row">
         <span>Bloom (Luzes/Emissivos) <strong id="val-bloom">0.45</strong></span>
-        <input id="ctrl-bloom" type="range" min="0" max="2.0" step="0.05" value="0.45" />
+        <input id="ctrl-bloom" type="range" min="0" max="5.0" step="0.05" value="0.45" />
       </label>
 
       <label class="control-row">
-        <span>Glare Streaks (Raios) <strong id="val-streaks">4</strong></span>
-        <input id="ctrl-streaks" type="range" min="0" max="12" step="2" value="4" />
+        <span>Glow Tamanho <strong id="val-bloom-radius">0.75</strong></span>
+        <input id="ctrl-bloom-radius" type="range" min="0" max="1.2" step="0.05" value="0.75" />
       </label>
 
       <label class="control-row">
-        <span>Glare Tamanho <strong id="val-glare-size">1.00</strong></span>
-        <input id="ctrl-glare-size" type="range" min="0.2" max="3.0" step="0.1" value="1.0" />
+        <span>Nitidez (Sharpening) <strong id="val-sharpen">0.35</strong></span>
+        <input id="ctrl-sharpen" type="range" min="0" max="2.5" step="0.05" value="0.35" />
+      </label>
+
+      <label class="control-row">
+        <span>Corte Top/Down <strong id="val-slice">100%</strong></span>
+        <input id="ctrl-slice" type="range" min="0" max="100" step="1" value="100" />
       </label>
 
       <div id="scene-stats" class="scene-stats"></div>
@@ -92,6 +103,12 @@
     <aside id="lights-panel" class="hud-panel viewpoints-panel" style="left:16px; right:auto; top:84px; max-height:70vh; width:280px;" hidden>
       <div class="panel-header">Sets de Luzes (Instâncias)</div>
       <div id="lights-sets-list" style="display:flex; flex-direction:column; gap:12px;"></div>
+    </aside>
+
+    <!-- Painel de Câmeras do Projeto 3D -->
+    <aside id="cameras-panel" class="hud-panel viewpoints-panel" style="left:16px; right:auto; top:84px; max-height:70vh; width:260px;" hidden>
+      <div class="panel-header">Câmeras da Cena</div>
+      <div id="cameras-list" style="display:flex; flex-direction:column; gap:6px;"></div>
     </aside>
 
     <div id="drop-overlay" class="drop-overlay" hidden>

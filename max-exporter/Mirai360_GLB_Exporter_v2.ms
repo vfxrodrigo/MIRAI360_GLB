@@ -263,6 +263,117 @@ RECURSOS CONSOLIDADOS v2.0.0:
             if (doesFileExist targetPath) then targetPath else undefined
         )
 
+        -- Cria um PNG sólido com a cor e resolução especificadas (mantém a resolução do AlphaMap no GLTF_Export!)
+        fn CreateSolidColorMap col tag texDir w:4 h:4 =
+        (
+            local p = texDir + "\\mirai_" + tag + "_" + ((col.r as integer) as string) + "_" + ((col.g as integer) as string) + "_" + ((col.b as integer) as string) + "_" + (w as string) + "x" + (h as string) + ".png"
+            if not (doesFileExist p) do
+            (
+                local b = bitmap w h color:col filename:p
+                save b
+                close b
+                free b
+            )
+            if (doesFileExist p) then (Bitmaptexture filename:p) else undefined
+        )
+
+        fn CreateSolidAlphaMap aByte texDir =
+        (
+            CreateSolidColorMap (color aByte aByte aByte) "alpha" texDir
+        )
+
+        -- Gera um mapa de opacidade em ESCALA DE CINZA RGB (0=preto=transparente .. 255=branco=opaco)
+        -- O glTFMaterial.AlphaMap do 3ds Max 2024 lê a luminância RGB (canal R) do AlphaMap, NÃO o canal A!
+        fn BakeGrayscaleOpacityMap opBmpTex opScalar texDir baseTag reuseCache:true &outW: &outH: =
+        (
+            if opBmpTex == undefined or not (isProperty opBmpTex #filename) then return undefined
+            local srcFile = opBmpTex.filename
+            if srcFile == undefined or not (doesFileExist srcFile) then return undefined
+            local outPath = texDir + "\\" + (SanitizeName baseTag) + "_gray_alpha.png"
+            try
+            (
+                local srcBmp = openBitmap srcFile
+                if srcBmp == undefined then return undefined
+                local w = srcBmp.width
+                local h = srcBmp.height
+                outW = w
+                outH = h
+                if reuseCache and (doesFileExist outPath) do
+                (
+                    close srcBmp
+                    free srcBmp
+                    return (Bitmaptexture filename:outPath)
+                )
+                try (pngio.setType #true24; pngio.setAlpha false) catch ()
+                local destBmp = bitmap w h filename:outPath
+                for y = 0 to (h - 1) do
+                (
+                    local row = getPixels srcBmp [0, y] w
+                    for x = 1 to row.count do
+                    (
+                        local c = row[x]
+                        local lumRaw = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255.0
+                        -- Linearização sRGB -> Linear (Gamma 2.2) igual ao Corona Render!
+                        local lum = (pow lumRaw 2.2) * opScalar
+                        local gVal = amax 0 (amin 255 ((lum * 255.0) as integer))
+                        row[x] = color gVal gVal gVal
+                    )
+                    setPixels destBmp [0, y] row
+                )
+                save destBmp
+                close destBmp
+                close srcBmp
+                free destBmp
+                free srcBmp
+                if (doesFileExist outPath) then return (Bitmaptexture filename:outPath)
+            )
+            catch
+            (
+                format "[Mirai360 GLB v2] Aviso ao gerar Grayscale AlphaMap %: %\n" srcFile (getCurrentException())
+            )
+            undefined
+        )
+
+        -- Inverte fisicamente um mapa de Glossiness (branco=liso) para Roughness glTF (branco=fosco)
+        fn InvertBitmapToRoughness bmpTex texDir baseTag reuseCache:true =
+        (
+            if bmpTex == undefined or not (isProperty bmpTex #filename) then return undefined
+            local srcFile = bmpTex.filename
+            if srcFile == undefined or not (doesFileExist srcFile) then return undefined
+            local invPath = texDir + "\\" + (SanitizeName baseTag) + "_rough_inv.png"
+            if reuseCache and (doesFileExist invPath) do return (Bitmaptexture filename:invPath)
+            try
+            (
+                local srcBmp = openBitmap srcFile
+                if srcBmp == undefined then return undefined
+                local w = srcBmp.width
+                local h = srcBmp.height
+                local destBmp = bitmap w h filename:invPath
+                for y = 0 to (h - 1) do
+                (
+                    local row = getPixels srcBmp [0, y] w
+                    for x = 1 to row.count do
+                    (
+                        local c = row[x]
+                        row[x] = color (255 - c.r) (255 - c.g) (255 - c.b) c.a
+                    )
+                    setPixels destBmp [0, y] row
+                )
+                try (pngio.setType #true24; pngio.setAlpha true) catch ()
+                save destBmp
+                close destBmp
+                close srcBmp
+                free destBmp
+                free srcBmp
+                if (doesFileExist invPath) then return (Bitmaptexture filename:invPath)
+            )
+            catch
+            (
+                format "[Mirai360 GLB v2] Aviso ao inverter Glossiness->Roughness %: %\n" srcFile (getCurrentException())
+            )
+            undefined
+        )
+
         -- Extrai ou faz auto-bake de Texmap para Bitmaptexture glTF-compatível (respeitando CROP!)
         fn ResolveTexmapToBitmap texmap texDir baseTag reuseCache:true allowBake:true =
         (
@@ -432,39 +543,78 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 gMat.metalness = 0.0
             )
 
-            -- 3. Roughness / Glossiness (respeitando levelReflect para não deixar carpete/tecido brilhante!)
+            -- 3. Roughness / Glossiness (detecção automática de modo Glossiness vs Roughness!)
+            -- glTF 2.0 / WebGPU trabalha sempre em ROUGHNESS (0=espelho, 1=fosco).
+            local isGlossMode = false
             local roughVal = 0.5
+
             if isCoronaPhys and isProperty origMat #baseRoughness then
             (
-                roughVal = origMat.baseRoughness
+                -- CoronaPhysicalMtl: roughnessMode == 1 significa Glossiness (Corona armazena o valor de Glossiness em baseRoughness!)
+                if isProperty origMat #roughnessMode and origMat.roughnessMode == 1 then
+                (
+                    isGlossMode = true
+                    roughVal = InvertGloss origMat.baseRoughness
+                )
+                else
+                (
+                    isGlossMode = false
+                    roughVal = origMat.baseRoughness
+                )
             )
             else if isCoronaLegacy and isProperty origMat #reflectGlossiness then
             (
+                isGlossMode = true
                 if reflLevel < 0.05 then
                     roughVal = 0.96 -- Reflexo desligado no Corona -> 100% fosco (carpete, reboco, tecido)
                 else
                 (
                     local invG = InvertGloss origMat.reflectGlossiness
-                    -- Se o nível de reflexo for baixo (ex.: 0.2), aumenta a rugosidade proporcionalmente
                     roughVal = invG + (1.0 - reflLevel) * (1.0 - invG) * 0.7
                 )
             )
             else if isProperty origMat #reflection_glossiness then
             (
-                roughVal = InvertGloss origMat.reflection_glossiness
+                -- VRayMtl: brdf_useRoughness == true -> Roughness; false -> Glossiness
+                if isProperty origMat #brdf_useRoughness and origMat.brdf_useRoughness == true then
+                (
+                    isGlossMode = false
+                    roughVal = origMat.reflection_glossiness
+                )
+                else
+                (
+                    isGlossMode = true
+                    roughVal = InvertGloss origMat.reflection_glossiness
+                )
             )
 
             if isMetal do roughVal = amax 0.04 (amin roughVal 0.45)
             gMat.roughness = amax 0.04 (amin 0.98 roughVal)
 
-            -- Só aplica roughnessMap nativo (CoronaPhysical baseRoughnessTexmap) quando o material NÃO é 100% fosco
-            -- (Evita aplicar mapa de Glossiness invertido do CoronaLegacy que transforma carpete em espelho!)
-            if (not isCoronaLegacy) and roughVal < 0.92 do
+            -- Mapa de Roughness / Glossiness (inverte fisicamente o bitmap quando o material está em modo Glossiness!)
+            if roughVal < 0.92 do
             (
                 local roughMap = undefined
                 if isProperty origMat #baseRoughnessTexmap then roughMap = origMat.baseRoughnessTexmap
+                else if isProperty origMat #texmapReflectGlossiness then roughMap = origMat.texmapReflectGlossiness
+                else if isProperty origMat #texmap_reflectionGlossiness then roughMap = origMat.texmap_reflectionGlossiness
+
                 if roughMap != undefined and isProperty gMat #roughnessMap do
-                    gMat.roughnessMap = ResolveTexmapToBitmap roughMap texDir (aliasName + "_rough") reuseCache:reuseCache allowBake:allowBake
+                (
+                    local resolvedRough = ResolveTexmapToBitmap roughMap texDir (aliasName + "_rough") reuseCache:reuseCache allowBake:allowBake
+                    if resolvedRough != undefined do
+                    (
+                        if isGlossMode then
+                        (
+                            local invTex = InvertBitmapToRoughness resolvedRough texDir (aliasName + "_rough") reuseCache:reuseCache
+                            if invTex != undefined then gMat.roughnessMap = invTex
+                        )
+                        else
+                        (
+                            gMat.roughnessMap = resolvedRough
+                        )
+                    )
+                )
             )
 
             -- Mapa de Metalness
@@ -513,26 +663,54 @@ RECURSOS CONSOLIDADOS v2.0.0:
                     appendIfUnique glassMatAliases aliasName
                     if isProperty gMat #enableTransmission do gMat.enableTransmission = on
                     if isProperty gMat #transmission do gMat.transmission = if refrLevel > 0.25 then (amin 0.95 refrLevel) else 0.92
-                    if isProperty gMat #alphaMode do gMat.alphaMode = 3 -- Blend (garante transparência no WebGPU MRT)
+                    if isProperty gMat #alphaMode do gMat.alphaMode = 3 -- Blend (3ds Max 2024: 1=Opaque, 2=Mask, 3=Blend)
                     if isProperty gMat #alpha do gMat.alpha = 0.25
                     gMat.roughness = 0.06
                     gMat.metalness = 0.0
                 )
             )
 
-            -- Opacity / Cutout (Folhagens)
+            -- Opacidade escalar do material (Corona / V-Ray)
+            local opScalar = 1.0
+            if isProperty origMat #opacityLevel then opScalar = origMat.opacityLevel
+            else if isProperty origMat #levelOpacity then opScalar = origMat.levelOpacity
+            if isProperty origMat #opacityColor and classOf origMat.opacityColor == Color then
+                opScalar = opScalar * ((origMat.opacityColor.r + origMat.opacityColor.g + origMat.opacityColor.b) / 765.0)
+            else if isProperty origMat #colorOpacity and classOf origMat.colorOpacity == Color do
+                opScalar = opScalar * ((origMat.colorOpacity.r + origMat.colorOpacity.g + origMat.colorOpacity.b) / 765.0)
+
+            -- Opacity Map (escala de cinza RGB 0..255 no AlphaMap + baseColorMap na mesma resolução!)
             local opMap = undefined
             if isProperty origMat #opacityTexmap then opMap = origMat.opacityTexmap
             else if isProperty origMat #texmapOpacity then opMap = origMat.texmapOpacity
             else if isProperty origMat #texmap_opacity then opMap = origMat.texmap_opacity
             if opMap != undefined do
             (
-                local bmOp = ResolveTexmapToBitmap opMap texDir (aliasName + "_op") reuseCache:reuseCache allowBake:allowBake
-                if bmOp != undefined and isProperty gMat #alphaMap do
+                -- reuseCache:false garante que alterações em CoronaColor / Opacity sempre sejam re-renderizadas!
+                local bmOp = ResolveTexmapToBitmap opMap texDir (aliasName + "_op") reuseCache:false allowBake:allowBake
+                if bmOp != undefined do
                 (
-                    gMat.alphaMap = bmOp
-                    if isProperty gMat #alphaMode do gMat.alphaMode = 2 -- Mask / Cutout
+                    local opW = 512, opH = 512
+                    local grayAlphaTex = BakeGrayscaleOpacityMap bmOp opScalar texDir (aliasName + "_op") reuseCache:false outW:&opW outH:&opH
+                    if grayAlphaTex != undefined do
+                    (
+                        if isProperty gMat #AlphaMap do gMat.AlphaMap = grayAlphaTex
+                        if isProperty gMat #alphaMode do gMat.alphaMode = 3 -- BLEND (3ds Max 2024: 3=Blend)
+                        if gMat.baseColorMap == undefined do
+                            gMat.baseColorMap = CreateSolidColorMap gMat.baseColor "base" texDir w:opW h:opH
+                    )
                 )
+            )
+
+            if opScalar < 0.98 and opMap == undefined do
+            (
+                local aByte = amax 5 (amin 250 ((opScalar * 255.0) as integer))
+                if isProperty gMat #alphaMode do gMat.alphaMode = 3 -- Blend (3ds Max 2024: 3=Blend)
+                local solidAlpha = CreateSolidAlphaMap aByte texDir
+                if solidAlpha != undefined and isProperty gMat #AlphaMap do gMat.AlphaMap = solidAlpha
+                -- Garante baseColorMap preenchido para o GLTF_Export não zerar o RGB ao empacotar AlphaMap!
+                if gMat.baseColorMap == undefined do
+                    gMat.baseColorMap = CreateSolidColorMap gMat.baseColor "base" texDir
             )
 
             append matConvertedKeys h
@@ -702,7 +880,11 @@ RECURSOS CONSOLIDADOS v2.0.0:
             (
                 local h = SafeGetHandle n
                 local pos = n.transform.pos
-                local fovVal = if isProperty n #fov then n.fov else 55.0
+                local fovVal = 55.0
+                if isProperty n #specify_fov and n.specify_fov == false and isProperty n #focal_length_mm and isProperty n #film_width_mm and n.focal_length_mm > 0.1 then
+                    fovVal = 2.0 * (atan (n.film_width_mm / (2.0 * n.focal_length_mm)))
+                else if isProperty n #fov then
+                    fovVal = n.fov
                 local hasTarget = (n.target != undefined)
                 local tPos = if hasTarget then n.target.transform.pos else (pos + (-n.transform.row3 * 300.0))
 
@@ -835,6 +1017,42 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 for c in clones where (c.material != undefined) do
                 (
                     c.material = ConvertMaterialToGLTF c.material texDir engine:eng reuseCache:chk_reuse_textures.checked allowBake:chk_auto_bake.checked allowGlass:chk_glass.checked allowLightMtl:chk_light_mtl.checked
+
+                    -- Suporte a Object Properties -> Visibility (< 1.0, ex.: 0.18 no box translúcido!)
+                    local visCtrl = getVisController c
+                    if visCtrl != undefined do
+                    (
+                        local visVal = 1.0
+                        try (visVal = visCtrl.value) catch ()
+                        if visVal > 0.01 and visVal < 0.99 do
+                        (
+                            local aByte = amax 12 (amin 250 ((visVal * 255.0) as integer))
+                            local solidAlpha = CreateSolidAlphaMap aByte texDir
+                            local matCopy = copy c.material
+                            if classOf matCopy == MultiMaterial then
+                            (
+                                for s = 1 to matCopy.numsubs where (matCopy[s] != undefined) do
+                                (
+                                    local subCopy = copy matCopy[s]
+                                    if isProperty subCopy #alphaMode do subCopy.alphaMode = 3 -- Blend
+                                    if solidAlpha != undefined and isProperty subCopy #AlphaMap do subCopy.AlphaMap = solidAlpha
+                                    if isProperty subCopy #baseColorMap and subCopy.baseColorMap == undefined do
+                                        subCopy.baseColorMap = CreateSolidColorMap subCopy.baseColor "base" texDir
+                                    matCopy[s] = subCopy
+                                )
+                            )
+                            else
+                            (
+                                if isProperty matCopy #alphaMode do matCopy.alphaMode = 3 -- Blend
+                                if solidAlpha != undefined and isProperty matCopy #AlphaMap do matCopy.AlphaMap = solidAlpha
+                                if isProperty matCopy #baseColorMap and matCopy.baseColorMap == undefined do
+                                    matCopy.baseColorMap = CreateSolidColorMap matCopy.baseColor "base" texDir
+                            )
+                            c.material = matCopy
+                            -- Garante que o GLTF_Export nativo não descarte o objeto por ter visibility < 1.0
+                            try (c.visibility = true) catch ()
+                        )
+                    )
                 )
 
                 -- Metadados JSON (Luzes + Câmeras + Bounding Box)

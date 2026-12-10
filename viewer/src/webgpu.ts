@@ -6,8 +6,13 @@ import {
   emissive,
   normalView,
   diffuseColor,
+  vec2,
   vec4,
   uniform,
+  screenUV,
+  screenSize,
+  convertToTexture,
+  clamp,
 } from 'three/tsl';
 import { ssgi } from 'three/examples/jsm/tsl/display/SSGINode.js';
 import { ao as gtao } from 'three/examples/jsm/tsl/display/GTAONode.js';
@@ -18,6 +23,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RectAreaLightTexturesLib } from 'three/examples/jsm/lights/RectAreaLightTexturesLib.js';
 import './style.css';
 
 interface MiraiLightMeta {
@@ -45,16 +51,24 @@ interface MiraiMetadata {
     chrome?: string[];
   };
   lights?: MiraiLightMeta[];
+  cameras?: {
+    name: string;
+    pos: [number, number, number];
+    target: [number, number, number];
+    fov?: number;
+  }[];
 }
 
 interface LightSetControl {
   id: string;
   label: string;
-  lights: THREE.SpotLight[];
+  shape: string;
+  lights: (THREE.SpotLight | THREE.RectAreaLight | THREE.PointLight)[];
   emitters: THREE.Object3D[];
   sprites: THREE.Sprite[];
   baseIntensity: number;
   baseConeDeg: number;
+  baseSizes: { w: number; h: number }[];
 }
 
 async function initWebGPUViewer() {
@@ -69,6 +83,20 @@ async function initWebGPUViewer() {
   const lightsPanel = document.getElementById('lights-panel')!;
   const lightsSetsList = document.getElementById('lights-sets-list')!;
   const btnLights = document.getElementById('btn-toggle-lights')!;
+  const camerasPanel = document.getElementById('cameras-panel')!;
+  const camerasList = document.getElementById('cameras-list')!;
+  const btnCameras = document.getElementById('btn-toggle-cameras')!;
+
+  interface SceneCameraPreset {
+    name: string;
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+    fov: number;
+  }
+  let sceneCameras: SceneCameraPreset[] = [];
+  let modelMinY = 0;
+  let modelMaxY = 4;
+  const slicePlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 100);
 
   let currentStreakCount = 4;
   let currentGlareSize = 1.0;
@@ -121,12 +149,15 @@ async function initWebGPUViewer() {
 
   streakTexture = createStreakTexture(currentStreakCount);
 
+  THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init());
+
   const renderer = new THREE.WebGPURenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
+  renderer.localClippingEnabled = true;
   container.appendChild(renderer.domElement);
 
   function bakeStaticShadows() {
@@ -134,7 +165,7 @@ async function initWebGPUViewer() {
     sunLight.shadow.needsUpdate = true;
     activeLightSets.forEach((set) => {
       set.lights.forEach((l) => {
-        if (l.castShadow) {
+        if ('shadow' in l && l.castShadow && l.shadow) {
           l.shadow.autoUpdate = false;
           l.shadow.needsUpdate = true;
         }
@@ -151,9 +182,47 @@ async function initWebGPUViewer() {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0f131b);
 
+  // Studio HDRI procedural de alto contraste (softboxes + fundo escuro) para reflexos metálicos/cromados realistas!
+  function createStudioEnvironment(): THREE.Scene {
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x141820);
+
+    // Chão quente suave (reflete na parte de baixo dos cromados igual ao piso de madeira)
+    const envFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.MeshBasicMaterial({ color: 0x5c5346, side: THREE.DoubleSide })
+    );
+    envFloor.rotation.x = -Math.PI / 2;
+    envFloor.position.y = -4;
+    envScene.add(envFloor);
+
+    // Softboxes de estúdio HDR (criam as faixas brancas brilhantes nos cilindros cromados!)
+    const addSoftbox = (w: number, h: number, pos: [number, number, number], rot: [number, number, number], col: number, mult: number) => {
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(mult), side: THREE.DoubleSide });
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      m.position.set(...pos);
+      m.rotation.set(...rot);
+      envScene.add(m);
+    };
+
+    // Softbox principal no teto
+    addSoftbox(14, 14, [0, 10, 0], [Math.PI / 2, 0, 0], 0xffffff, 2.8);
+    // Faixas verticais de alto contraste (dão o brilho característico em tubos/bases cromadas)
+    addSoftbox(3.5, 12, [10, 3, 6], [0, -Math.PI / 3, 0], 0xfff8ef, 4.0);
+    addSoftbox(2.5, 12, [-10, 3, 5], [0, Math.PI / 3, 0], 0xeef5ff, 3.2);
+    addSoftbox(5.0, 8, [0, 4, -12], [0, 0, 0], 0xffffff, 2.5);
+    addSoftbox(2.0, 10, [6, 3, -9], [0, -Math.PI * 0.75, 0], 0xfff5e6, 3.0);
+
+    // Faixas pretas para aprofundar o contraste metálico
+    addSoftbox(6, 12, [-6, 2, -9], [0, Math.PI * 0.2, 0], 0x050608, 1.0);
+    addSoftbox(6, 12, [9, 2, -3], [0, -Math.PI / 2, 0], 0x050608, 1.0);
+
+    return envScene;
+  }
+
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.7;
+  scene.environment = pmrem.fromScene(createStudioEnvironment(), 0.03).texture;
+  scene.environmentIntensity = 0.85;
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 500);
@@ -163,6 +232,11 @@ async function initWebGPUViewer() {
   orbit.enableDamping = true;
   orbit.dampingFactor = 0.06;
   orbit.target.set(0, 1.3, 0);
+  orbit.mouseButtons = {
+    LEFT: THREE.MOUSE.ROTATE,
+    MIDDLE: THREE.MOUSE.PAN,
+    RIGHT: THREE.MOUSE.PAN,
+  };
 
   // Studio Lights
   const sunLight = new THREE.DirectionalLight(0xfff7ed, 1.4);
@@ -187,14 +261,19 @@ async function initWebGPUViewer() {
   // TSL Post-Processing: MRT (Color + Diffuse + Normal + Emissive) -> GTAO + SSGI -> Bloom CONFINADO ao canal emissive!
   const postProcessing = new THREE.PostProcessing(renderer);
   const scenePass = pass(scene, camera);
-  scenePass.setMRT(
-    mrt({
-      output: output,
-      diffuseColor: diffuseColor,
-      normal: normalView,
-      emissive: emissive,
-    })
-  );
+  const sceneMRT = mrt({
+    output: output,
+    diffuseColor: vec4(diffuseColor.rgb, diffuseColor.a),
+    normal: vec4(normalView, diffuseColor.a),
+    emissive: vec4(emissive, diffuseColor.a),
+  });
+  // Garante que todos os buffers MRT respeitem a opacidade real (0..100%) dos objetos transparentes!
+  // Sem isso, diffuseColor/normal usam NoBlending (100% opaco) e o SSGI/AO pinta o objeto como sólido!
+  const matBlend = sceneMRT.getBlendMode('output');
+  sceneMRT.setBlendMode('diffuseColor', matBlend);
+  sceneMRT.setBlendMode('normal', matBlend);
+  sceneMRT.setBlendMode('emissive', matBlend);
+  scenePass.setMRT(sceneMRT);
 
   const scenePassColor = scenePass.getTextureNode('output');
   const scenePassDiffuse = scenePass.getTextureNode('diffuseColor');
@@ -255,12 +334,22 @@ async function initWebGPUViewer() {
     scenePassColor.a
   );
 
-  // Bloom 100% CONFINADO ao canal emissive (apenas LightMtl e luzes visíveis — ZERO vazamento no balcão/paredes!)
-  const bloomNode = bloom(scenePassEmissive, 0.45, 0.45, 0.05);
+  // Bloom 100% CONFINADO ao canal emissive com boost HDR (3.5x) para replicar o halo rico e amplo do WebGL!
+  const bloomNode = bloom(scenePassEmissive.mul(3.5), 0.45, 0.75, 0.0);
   const withBloom = composite.add(bloomNode);
 
-  // FXAA sem jitter de câmera (imagem totalmente firme e limpa)
-  postProcessing.outputNode = fxaa(withBloom);
+  // FXAA (Anti-Aliasing) + Nitidez (Unsharp Mask / Sharpening em TSL)
+  const aaTex = convertToTexture(fxaa(withBloom));
+  const sharpenStrength = uniform(0.35);
+  const texel = vec2(1.0).div(screenSize);
+  const cCenter = aaTex.sample(screenUV);
+  const cN = aaTex.sample(screenUV.add(vec2(0.0, texel.y)));
+  const cS = aaTex.sample(screenUV.sub(vec2(0.0, texel.y)));
+  const cE = aaTex.sample(screenUV.add(vec2(texel.x, 0.0)));
+  const cW = aaTex.sample(screenUV.sub(vec2(texel.x, 0.0)));
+  const blur4 = cN.rgb.add(cS.rgb).add(cE.rgb).add(cW.rgb).mul(0.25);
+  const sharpened = clamp(cCenter.rgb.add(cCenter.rgb.sub(blur4).mul(sharpenStrength)), 0.0, 4.0);
+  postProcessing.outputNode = vec4(sharpened, 1.0);
 
   // GLTF + Draco
   const loader = new GLTFLoader();
@@ -269,15 +358,29 @@ async function initWebGPUViewer() {
   loader.setDRACOLoader(draco);
 
   let currentRoot: THREE.Object3D | null = null;
+  const clippingGroup = new THREE.ClippingGroup();
+  clippingGroup.clippingPlanes = [slicePlane];
+  clippingGroup.enabled = false;
+  scene.add(clippingGroup);
+  clippingGroup.add(metadataLightsGroup);
 
   function setRoot(root: THREE.Object3D, label: string) {
-    if (currentRoot) scene.remove(currentRoot);
+    if (currentRoot) clippingGroup.remove(currentRoot);
     currentRoot = root;
-    scene.add(root);
+    clippingGroup.add(root);
     sceneNameEl.textContent = `${label} · ${isWebGPU ? 'WebGPU' : 'WebGL2'}`;
 
     const box = new THREE.Box3().setFromObject(root);
     if (!box.isEmpty()) {
+      modelMinY = box.min.y;
+      modelMaxY = box.max.y;
+      slicePlane.constant = modelMaxY + 10.0;
+      clippingGroup.enabled = false;
+      const sliceSl = document.getElementById('ctrl-slice') as HTMLInputElement | null;
+      const sliceVal = document.getElementById('val-slice');
+      if (sliceSl) sliceSl.value = '100';
+      if (sliceVal) sliceVal.textContent = '100%';
+
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
       const maxDim = Math.max(size.x, size.y, size.z, 2);
@@ -314,30 +417,32 @@ async function initWebGPUViewer() {
     const glassSet = new Set((presets?.glass ?? []).map((n) => n.toLowerCase()));
     const chromeSet = new Set((presets?.chrome ?? []).map((n) => n.toLowerCase()));
 
-    // Vidro CRISTAL (sem véu branco leitoso): difuso escuro + opacidade baixa + clearcoat/reflexo forte
+    // Vidro CRISTAL (depthWrite: false + renderOrder alto evita escurecer/ocultar objetos embaixo do vidro!)
     const nativeGlass = new THREE.MeshPhysicalMaterial({
       name: 'Mirai_Native_Glass',
-      color: 0x0a141c,
-      roughness: 0.02,
-      metalness: 0.08,
+      color: 0xdbeafe,
+      roughness: 0.04,
+      metalness: 0.05,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.16,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.01,
+      clearcoatRoughness: 0.02,
       reflectivity: 1.0,
-      envMapIntensity: 3.0,
+      envMapIntensity: 1.8,
       side: THREE.DoubleSide,
-      depthWrite: true, // Evita herdar o AO escuro dos objetos abaixo do vidro!
+      depthWrite: false,
+      clippingPlanes: [slicePlane],
     });
 
     const nativeChrome = new THREE.MeshPhysicalMaterial({
       name: 'Mirai_Native_Chrome',
-      color: 0xf2f5f8,
-      roughness: 0.05,
+      color: 0xe6ebf0,
+      roughness: 0.12, // Cromado levemente acetinado/fosco (estilo Corona)
       metalness: 1.0,
-      envMapIntensity: 2.6,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      envMapIntensity: 2.2,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.08,
+      clippingPlanes: [slicePlane],
     });
 
     let glassCount = 0;
@@ -357,6 +462,9 @@ async function initWebGPUViewer() {
 
         if (isGlass) {
           glassCount++;
+          mesh.renderOrder = 10;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
           return nativeGlass;
         }
 
@@ -365,7 +473,10 @@ async function initWebGPUViewer() {
           low.includes('crom') ||
           low.includes('chrom') ||
           low.includes('inox') ||
-          (typeof phys.metalness === 'number' && phys.metalness >= 0.85 && typeof phys.roughness === 'number' && phys.roughness <= 0.35);
+          low.includes('metal') ||
+          low.includes('steel') ||
+          low.includes('alumin') ||
+          (typeof phys.metalness === 'number' && phys.metalness >= 0.65 && typeof phys.roughness === 'number' && phys.roughness <= 0.45);
 
         if (isChrome) {
           chromeCount++;
@@ -392,8 +503,16 @@ async function initWebGPUViewer() {
             metalness: 0.0,
             specularIntensity: 0.0, // Elimina 100% do brilho especular das luzes no carpete!
             envMapIntensity: 0.15,
+            clippingPlanes: [slicePlane],
           });
           return mattePhys;
+        }
+        // Outros materiais translúcidos/opacidade (FrontSide evita acumular faces internas do Shell dobrando a opacidade!)
+        if (m.transparent) {
+          m.depthWrite = false;
+          m.side = THREE.FrontSide;
+          m.alphaTest = 0.01;
+          mesh.renderOrder = 8;
         }
         return m;
       };
@@ -427,7 +546,15 @@ async function initWebGPUViewer() {
       header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; font-size:12px; font-weight:600; margin-bottom:8px; cursor:pointer;';
       const title = document.createElement('span');
       const isHiddenLight = set.emitters.length === 0;
-      title.textContent = `${set.label} (${set.lights.length})${isHiddenLight ? ' · invisível' : ''}`;
+      const shapeLabels: Record<string, string> = {
+        rectangle: 'Retângulo',
+        square: 'Quadrado',
+        disk: 'Disco',
+        sphere: 'Esfera',
+        spot: 'Spot',
+      };
+      const shapeTag = shapeLabels[set.shape] || 'Área';
+      title.textContent = `${set.label} (${set.lights.length}) · ${shapeTag}${isHiddenLight ? ' · invisível' : ''}`;
       const toggle = document.createElement('input');
       toggle.type = 'checkbox';
       toggle.checked = true;
@@ -460,35 +587,78 @@ async function initWebGPUViewer() {
         const v = parseFloat(inpInt.value);
         valInt.textContent = v.toFixed(1);
         set.lights.forEach((l) => (l.intensity = v));
+        const emScale = set.baseIntensity > 0 ? (v / set.baseIntensity) * 2.0 : 0;
+        set.emitters.forEach((e) => {
+          const m = (e as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+          if (m && 'emissiveIntensity' in m) m.emissiveIntensity = emScale;
+        });
       });
       rowInt.appendChild(spanInt);
       rowInt.appendChild(inpInt);
       card.appendChild(rowInt);
 
-      // Slider Cone Angle
-      const rowCone = document.createElement('label');
-      rowCone.className = 'control-row';
-      rowCone.style.marginBottom = '0';
-      const valCone = document.createElement('strong');
-      valCone.textContent = `${Math.round(set.baseConeDeg)}°`;
-      const spanCone = document.createElement('span');
-      spanCone.append('Cone Angle ', valCone);
-      const inpCone = document.createElement('input');
-      inpCone.type = 'range';
-      inpCone.min = '10';
-      inpCone.max = '85';
-      inpCone.step = '1';
-      inpCone.value = String(Math.round(set.baseConeDeg));
-      inpCone.addEventListener('input', () => {
-        const deg = parseFloat(inpCone.value);
-        valCone.textContent = `${Math.round(deg)}°`;
-        const rad = THREE.MathUtils.degToRad(deg);
-        set.lights.forEach((l) => (l.angle = rad));
-        bakeStaticShadows();
-      });
-      rowCone.appendChild(spanCone);
-      rowCone.appendChild(inpCone);
-      card.appendChild(rowCone);
+      const hasSpot = set.lights.some((l) => (l as THREE.SpotLight).isSpotLight);
+      const hasArea = set.lights.some((l) => (l as THREE.RectAreaLight).isRectAreaLight);
+
+      if (hasSpot) {
+        // Slider Cone Angle (SpotLight)
+        const rowCone = document.createElement('label');
+        rowCone.className = 'control-row';
+        rowCone.style.marginBottom = '0';
+        const valCone = document.createElement('strong');
+        valCone.textContent = `${Math.round(set.baseConeDeg)}°`;
+        const spanCone = document.createElement('span');
+        spanCone.append('Cone Angle ', valCone);
+        const inpCone = document.createElement('input');
+        inpCone.type = 'range';
+        inpCone.min = '10';
+        inpCone.max = '85';
+        inpCone.step = '1';
+        inpCone.value = String(Math.round(set.baseConeDeg));
+        inpCone.addEventListener('input', () => {
+          const deg = parseFloat(inpCone.value);
+          valCone.textContent = `${Math.round(deg)}°`;
+          const rad = THREE.MathUtils.degToRad(deg);
+          set.lights.forEach((l) => {
+            if ((l as THREE.SpotLight).isSpotLight) (l as THREE.SpotLight).angle = rad;
+          });
+          bakeStaticShadows();
+        });
+        rowCone.appendChild(spanCone);
+        rowCone.appendChild(inpCone);
+        card.appendChild(rowCone);
+      } else if (hasArea) {
+        // Slider Tamanho da Área (RectAreaLight: Retângulo / Quadrado / Disco)
+        const rowSize = document.createElement('label');
+        rowSize.className = 'control-row';
+        rowSize.style.marginBottom = '0';
+        const valSize = document.createElement('strong');
+        valSize.textContent = '1.00×';
+        const spanSize = document.createElement('span');
+        spanSize.append('Tamanho Área ', valSize);
+        const inpSize = document.createElement('input');
+        inpSize.type = 'range';
+        inpSize.min = '0.2';
+        inpSize.max = '3.0';
+        inpSize.step = '0.05';
+        inpSize.value = '1.0';
+        inpSize.addEventListener('input', () => {
+          const mult = parseFloat(inpSize.value);
+          valSize.textContent = `${mult.toFixed(2)}×`;
+          set.lights.forEach((l, idx) => {
+            if ((l as THREE.RectAreaLight).isRectAreaLight) {
+              const area = l as THREE.RectAreaLight;
+              const base = set.baseSizes[idx] || { w: 0.5, h: 0.5 };
+              area.width = Math.max(0.05, base.w * mult);
+              area.height = Math.max(0.05, base.h * mult);
+            }
+          });
+          set.emitters.forEach((e) => e.scale.set(mult, mult, mult));
+        });
+        rowSize.appendChild(spanSize);
+        rowSize.appendChild(inpSize);
+        card.appendChild(rowSize);
+      }
 
       lightsSetsList.appendChild(card);
     });
@@ -533,45 +703,81 @@ async function initWebGPUViewer() {
         : new THREE.Vector3(0, -1, 0);
 
       const coneDeg = Math.min(Math.max(l.coneAngle ?? 55, 10), 85);
-      const baseInt = Math.min(Math.max(l.intensity * 0.25, 1.5), 25);
+      let rawShape = (l.shape || 'disk').toLowerCase();
+      if (rawShape === 'disc') rawShape = 'disk';
+      const rawW = Math.max((l.width ?? 20) * scale, 0.08);
+      const rawH = Math.max((l.height ?? l.width ?? 20) * scale, 0.08);
+      const isSquare = rawShape === 'rectangle' && Math.abs(rawW - rawH) / Math.max(rawW, rawH) < 0.08;
+      const shapeKey = isSquare ? 'square' : rawShape;
 
-      const spot = new THREE.SpotLight(col, baseInt, 22, THREE.MathUtils.degToRad(coneDeg), 0.55, 1.6);
-      spot.position.copy(pos);
-      spot.target.position.copy(pos).add(dir.clone().multiplyScalar(3.0));
-      if (shadowCount < MAX_SHADOW_SPOTS) {
-        spot.castShadow = true;
-        spot.shadow.mapSize.set(1024, 1024);
-        spot.shadow.bias = -0.0005;
-        spot.shadow.normalBias = 0.02;
-        spot.shadow.radius = 3;
-        shadowCount++;
+      let createdLight: THREE.SpotLight | THREE.RectAreaLight | THREE.PointLight;
+      let baseInt = Math.min(Math.max(l.intensity * 0.25, 1.5), 25);
+
+      if (shapeKey === 'rectangle' || shapeKey === 'square' || shapeKey === 'disk') {
+        // Luz de Área real (RectAreaLight) respeitando exatamente a largura/altura/formato do 3ds Max!
+        const areaW = shapeKey === 'disk' ? rawW : rawW;
+        const areaH = shapeKey === 'disk' ? rawW : rawH;
+        baseInt = Math.min(Math.max(l.intensity * 0.18, 2.0), 20);
+        const area = new THREE.RectAreaLight(col, baseInt, areaW, areaH);
+        area.position.copy(pos);
+        area.lookAt(pos.clone().add(dir));
+        metadataLightsGroup.add(area);
+        createdLight = area;
+      } else if (shapeKey === 'sphere') {
+        // Luz Esférica omnidirecional (PointLight)
+        baseInt = Math.min(Math.max(l.intensity * 0.3, 2.0), 25);
+        const pt = new THREE.PointLight(col, baseInt, 22, 1.6);
+        pt.position.copy(pos);
+        metadataLightsGroup.add(pt);
+        createdLight = pt;
+      } else {
+        // SpotLight direcional
+        const spot = new THREE.SpotLight(col, baseInt, 22, THREE.MathUtils.degToRad(coneDeg), 0.55, 1.6);
+        spot.position.copy(pos);
+        spot.target.position.copy(pos).add(dir.clone().multiplyScalar(3.0));
+        if (shadowCount < MAX_SHADOW_SPOTS) {
+          spot.castShadow = true;
+          spot.shadow.mapSize.set(1024, 1024);
+          spot.shadow.bias = -0.0005;
+          spot.shadow.normalBias = 0.02;
+          spot.shadow.radius = 3;
+          shadowCount++;
+        }
+        metadataLightsGroup.add(spot);
+        metadataLightsGroup.add(spot.target);
+        createdLight = spot;
       }
-      metadataLightsGroup.add(spot);
-      metadataLightsGroup.add(spot.target);
 
       let setCtrl = setMap.get(groupId);
       if (!setCtrl) {
         setCtrl = {
           id: groupId,
           label: l.name.replace(/_\d+$/, ''),
+          shape: shapeKey,
           lights: [],
           emitters: [],
           sprites: [],
           baseIntensity: baseInt,
           baseConeDeg: coneDeg,
+          baseSizes: [],
         };
         setMap.set(groupId, setCtrl);
       }
-      setCtrl.lights.push(spot);
+      setCtrl.lights.push(createdLight);
+      setCtrl.baseSizes.push({ w: rawW, h: shapeKey === 'disk' ? rawW : rawH });
 
-      // Emissor visual (entra no canal emissive -> Bloom confinado) + Glare Streaks SOMENTE se a luz for visível!
+      // Emissor visual (entra no canal emissive -> Bloom confinado) SOMENTE se a luz for visível!
       if (l.visible !== false && l.bloom !== false) {
-        const w = Math.min(Math.max((l.width ?? 12) * scale, 0.04), 0.45);
-        const h = Math.min(Math.max((l.height ?? 12) * scale, 0.04), 0.45);
-        const geom =
-          l.shape === 'rectangle'
-            ? new THREE.PlaneGeometry(w, h)
-            : new THREE.CircleGeometry(w * 0.5, 16);
+        const w = Math.min(rawW, 3.0);
+        const h = Math.min(rawH, 3.0);
+        let geom: THREE.BufferGeometry;
+        if (shapeKey === 'rectangle' || shapeKey === 'square') {
+          geom = new THREE.PlaneGeometry(w, h);
+        } else if (shapeKey === 'sphere') {
+          geom = new THREE.SphereGeometry(Math.max(w * 0.5, 0.04), 16, 12);
+        } else {
+          geom = new THREE.CircleGeometry(Math.max(w * 0.5, 0.04), 24);
+        }
 
         const emMat = new THREE.MeshStandardMaterial({
           color: col,
@@ -585,30 +791,54 @@ async function initWebGPUViewer() {
         fixture.lookAt(pos.clone().add(dir));
         metadataLightsGroup.add(fixture);
         setCtrl.emitters.push(fixture);
-
-        // Corona-style Glare Streak Sprite (100% confinado às luzes visíveis!)
-        if (streakTexture) {
-          const spMat = new THREE.SpriteMaterial({
-            map: streakTexture,
-            color: col,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-            opacity: 0.85,
-          });
-          const sprite = new THREE.Sprite(spMat);
-          sprite.position.copy(pos);
-          const sScale = Math.max(w, 0.12) * 3.8 * currentGlareSize;
-          sprite.scale.set(sScale, sScale, 1);
-          metadataLightsGroup.add(sprite);
-          setCtrl.sprites.push(sprite);
-        }
       }
     });
 
     activeLightSets = Array.from(setMap.values());
     renderLightSetsUI();
     bakeStaticShadows();
+
+    // Carrega câmeras do projeto 3ds Max (_metadata.json)
+    sceneCameras = [];
+    if (meta.cameras && meta.cameras.length > 0) {
+      meta.cameras.forEach((c) => {
+        sceneCameras.push({
+          name: c.name || 'Câmera',
+          pos: new THREE.Vector3(c.pos[0] * scale, c.pos[2] * scale, -c.pos[1] * scale),
+          target: new THREE.Vector3(c.target[0] * scale, c.target[2] * scale, -c.target[1] * scale),
+          fov: c.fov ?? 50,
+        });
+      });
+    }
+    renderCamerasUI();
+  }
+
+  function renderCamerasUI() {
+    camerasList.innerHTML = '';
+    if (sceneCameras.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'font-size:12px; color:#94a3b8; padding:4px 0;';
+      empty.textContent = 'Nenhuma câmera encontrada no .json';
+      camerasList.appendChild(empty);
+      return;
+    }
+    sceneCameras.forEach((cam) => {
+      const btn = document.createElement('button');
+      btn.className = 'tool-btn';
+      btn.style.cssText = 'width:100%; text-align:left; justify-content:flex-start; padding:8px 10px;';
+      btn.textContent = cam.name;
+      btn.addEventListener('click', () => {
+        camera.position.copy(cam.pos);
+        orbit.target.copy(cam.target);
+        // 3ds Max exporta FOV HORIZONTAL -> converte para FOV VERTICAL exato do Three.js!
+        const hFovRad = THREE.MathUtils.degToRad(Math.min(Math.max(cam.fov, 15), 140));
+        const vFovRad = 2 * Math.atan(Math.tan(hFovRad / 2) / Math.max(camera.aspect, 0.5));
+        camera.fov = Math.min(Math.max(THREE.MathUtils.radToDeg(vFovRad), 15), 100);
+        camera.updateProjectionMatrix();
+        orbit.update();
+      });
+      camerasList.appendChild(btn);
+    });
   }
 
   function applyAtlasLightmapFile(imgFile: File) {
@@ -631,13 +861,25 @@ async function initWebGPUViewer() {
           if (m && 'lightMap' in m && !m.transparent) {
             const std = m as THREE.MeshStandardMaterial;
             std.lightMap = tex;
-            std.lightMapIntensity = 1.6;
+            const lmSl = document.getElementById('ctrl-lm') as HTMLInputElement | null;
+            std.lightMapIntensity = lmSl ? parseFloat(lmSl.value) : 1.2;
             std.needsUpdate = true;
           }
         });
       });
-      // Reduz a luz artificial para destacar o Lightmap Skylight assado
-      sunLight.intensity = 0.35;
+      // Desliga luz de estúdio e reduz ambiente difuso para o Lightmap RTX ser a iluminação principal (estilo Shapespark!)
+      sunLight.intensity = 0.0;
+      const sunSl = document.getElementById('ctrl-sun') as HTMLInputElement | null;
+      const sunVal = document.getElementById('val-sun');
+      if (sunSl) sunSl.value = '0';
+      if (sunVal) sunVal.textContent = '0.00';
+
+      scene.environmentIntensity = 0.12;
+      const envSl = document.getElementById('ctrl-env') as HTMLInputElement | null;
+      const envVal = document.getElementById('val-env');
+      if (envSl) envSl.value = '0.12';
+      if (envVal) envVal.textContent = '0.12';
+
       sceneNameEl.textContent = `${sceneNameEl.textContent?.split(' · ')[0] || 'Cena'} · Lightmap Atlas Ativo`;
     });
   }
@@ -838,28 +1080,47 @@ async function initWebGPUViewer() {
   bindRange('ctrl-exposure', 'val-exposure', (v) => (renderer.toneMappingExposure = v));
   bindRange('ctrl-env', 'val-env', (v) => (scene.environmentIntensity = v));
   bindRange('ctrl-sun', 'val-sun', (v) => (sunLight.intensity = v));
-  bindRange('ctrl-bloom', 'val-bloom', (v) => (bloomNode.strength.value = v));
-  bindRange('ctrl-streaks', 'val-streaks', (v) => {
-    currentStreakCount = Math.round(v);
-    document.getElementById('val-streaks')!.textContent = String(currentStreakCount);
-    const oldTex = streakTexture;
-    streakTexture = createStreakTexture(currentStreakCount);
-    activeLightSets.forEach((set) => {
-      set.sprites.forEach((sp) => {
-        sp.material.map = streakTexture;
-        sp.material.needsUpdate = true;
+  bindRange('ctrl-lm', 'val-lm', (v) => {
+    if (!currentRoot) return;
+    currentRoot.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mats = Array.isArray((obj as THREE.Mesh).material)
+        ? ((obj as THREE.Mesh).material as THREE.Material[])
+        : [(obj as THREE.Mesh).material as THREE.Material];
+      mats.forEach((m) => {
+        if (m && 'lightMapIntensity' in m) {
+          (m as THREE.MeshStandardMaterial).lightMapIntensity = v;
+        }
       });
     });
-    oldTex?.dispose();
   });
-  bindRange('ctrl-glare-size', 'val-glare-size', (v) => {
-    const ratio = v / currentGlareSize;
-    currentGlareSize = v;
-    activeLightSets.forEach((set) => {
-      set.sprites.forEach((sp) => {
-        sp.scale.multiplyScalar(ratio);
-      });
-    });
+  bindRange('ctrl-bloom', 'val-bloom', (v) => (bloomNode.strength.value = v));
+  bindRange('ctrl-bloom-radius', 'val-bloom-radius', (v) => (bloomNode.radius.value = v));
+  bindRange('ctrl-sharpen', 'val-sharpen', (v) => (sharpenStrength.value = v));
+
+  // Slicer Top/Down (0% a 100% da altura real do modelo 3D usando ClippingGroup nativo do WebGPU!)
+  const sliceSlider = document.getElementById('ctrl-slice') as HTMLInputElement;
+  const sliceOut = document.getElementById('val-slice')!;
+  sliceSlider.addEventListener('input', () => {
+    const pct = parseFloat(sliceSlider.value);
+    sliceOut.textContent = `${Math.round(pct)}%`;
+    if (pct >= 100) {
+      clippingGroup.enabled = false;
+      slicePlane.constant = modelMaxY + 10.0;
+    } else {
+      clippingGroup.enabled = true;
+      slicePlane.constant = modelMinY + (modelMaxY - modelMinY) * (pct / 100);
+    }
+  });
+
+  btnCameras.addEventListener('click', () => {
+    camerasPanel.hidden = !camerasPanel.hidden;
+    btnCameras.classList.toggle('active', !camerasPanel.hidden);
+    if (!camerasPanel.hidden) {
+      lightsPanel.hidden = true;
+      btnLights.classList.remove('active');
+      renderCamerasUI();
+    }
   });
 
   // Drag & Drop

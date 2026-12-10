@@ -4,3 +4,7 @@ dist/
 *.log
 .env
 .env.local
+baker/.venv-mcp/
+Cena para teste/
+RESOURCE/mcp-1.0.3/
+RESOURCE/mcp-1.0.3.zip

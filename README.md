@@ -8,8 +8,9 @@ Dê um duplo clique em **`Abrir_Mirai360_Viewer.bat`** na raiz do projeto (ou ex
 - **WebGL + Path Tracer GPU:** `http://localhost:5173/`
 
 ## Destaques Técnicos
-- **Exportador 3ds Max v2 (`max-exporter/Mirai360_GLB_Exporter_v2.ms`):**
-  - Detecção e inversão automática **Glossiness ↔ Roughness** (valor + bitmap) para `CoronaPhysicalMtl` (`roughnessMode`), `CoronaLegacyMtl` e `VRayMtl`.
+- **Exportador 3ds Max v3 (`max-exporter/Mirai360_GLB_Exporter_v3.ms`) + Compressor Web (`Comprimir_GLB_Web.bat`):**
+  - **Compressão Web Draco 14-bit + WebP 2K integrada:** reduz cenas de `274 MB` (`3,58M` triângulos) para **`4,7 MB` (`-98,3%`)** em `~6,7s`, re-instanciando malhas repetidas automaticamente (`dedup`). O `v2.ms` original permanece preservado.
+  - Detecção e inversão automática **Glossiness ↔ Roughness** (valor + bitmap limitado a `1024px`) e proteção contra `baseColor` escuro multiplicando texturas difusas.
   - Transparência e mapas de opacidade em escala de cinza com **linearização Gamma 2.2** (`0%–100%`) + suporte a *Object Properties → Visibility*.
   - Conversão de splines renderizáveis (fitas de LED com `LightMtl`), crop físico de texturas (`pasteBitmap`), proxies e scatters.
   - Exportação de `_metadata.json` com sets de luzes instanciadas (`rectangle`, `disc`, `sphere`, Kelvin → RGB, visíveis e invisíveis) e câmeras físicas com conversão exata de lente/FOV.

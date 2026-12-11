@@ -478,10 +478,18 @@ RECURSOS CONSOLIDADOS v2.0.0:
                 local lMap = if isProperty origMat #texmap then origMat.texmap else undefined
                 local resolvedMap = ResolveTexmapToBitmap lMap texDir (aliasName + "_light") reuseCache:reuseCache allowBake:allowBake
 
-                gMat.baseColor = lColor
-                if resolvedMap != undefined do gMat.baseColorMap = resolvedMap
-                gMat.emissionColor = color ((lColor.r * 0.35) as integer) ((lColor.g * 0.35) as integer) ((lColor.b * 0.35) as integer)
-                if resolvedMap != undefined do gMat.emissionMap = resolvedMap
+                if resolvedMap != undefined then
+                (
+                    gMat.baseColor = color 255 255 255
+                    gMat.baseColorMap = resolvedMap
+                    gMat.emissionColor = color 90 90 90
+                    gMat.emissionMap = resolvedMap
+                )
+                else
+                (
+                    gMat.baseColor = lColor
+                    gMat.emissionColor = color ((lColor.r * 0.35) as integer) ((lColor.g * 0.35) as integer) ((lColor.b * 0.35) as integer)
+                )
                 gMat.roughness = 0.4
 
                 appendIfUnique emissiveMatAliases aliasName
@@ -508,11 +516,41 @@ RECURSOS CONSOLIDADOS v2.0.0:
             gMat.baseColor = color ((baseCol.r * diffLevel) as integer) ((baseCol.g * diffLevel) as integer) ((baseCol.b * diffLevel) as integer)
 
             local diffMap = undefined
-            if isProperty origMat #baseTexmap then diffMap = origMat.baseTexmap
-            else if isProperty origMat #texmapDiffuse then diffMap = origMat.texmapDiffuse
-            else if isProperty origMat #texmap_diffuse then diffMap = origMat.texmap_diffuse
-            if diffMap != undefined do
+            local diffMapOn = true
+            local diffMapAmt = 100.0
+            if isProperty origMat #baseTexmap then
+            (
+                diffMap = origMat.baseTexmap
+                if isProperty origMat #baseTexmapOn do diffMapOn = origMat.baseTexmapOn
+                if isProperty origMat #baseMapAmount do diffMapAmt = origMat.baseMapAmount
+            )
+            else if isProperty origMat #texmapDiffuse then
+            (
+                diffMap = origMat.texmapDiffuse
+                if isProperty origMat #texmapOnDiffuse do diffMapOn = origMat.texmapOnDiffuse
+                if isProperty origMat #mapamountDiffuse do diffMapAmt = origMat.mapamountDiffuse
+            )
+            else if isProperty origMat #texmap_diffuse then
+            (
+                diffMap = origMat.texmap_diffuse
+                if isProperty origMat #texmap_diffuse_on do diffMapOn = origMat.texmap_diffuse_on
+                if isProperty origMat #texmap_diffuse_multiplier do diffMapAmt = origMat.texmap_diffuse_multiplier
+            )
+
+            if diffMap != undefined and diffMapOn and diffMapAmt > 0.5 do
+            (
                 gMat.baseColorMap = ResolveTexmapToBitmap diffMap texDir (aliasName + "_base") reuseCache:reuseCache allowBake:allowBake
+                if gMat.baseColorMap != undefined do
+                (
+                    -- CRÍTICO glTF 2.0: no glTF, baseColorFactor MULTIPLICA baseColorTexture!
+                    -- No Corona/V-Ray, quando baseMapAmount = 100%, a textura SUBSTITUI o baseColor (que muitas vezes é preto, ex: [0,3,18]!).
+                    local wFactor = amax 0.0 (amin 1.0 (diffMapAmt / 100.0))
+                    local effR = ((baseCol.r * (1.0 - wFactor)) + (255.0 * wFactor)) * diffLevel
+                    local effG = ((baseCol.g * (1.0 - wFactor)) + (255.0 * wFactor)) * diffLevel
+                    local effB = ((baseCol.b * (1.0 - wFactor)) + (255.0 * wFactor)) * diffLevel
+                    gMat.baseColor = color (amax 0 (amin 255 (effR as integer))) (amax 0 (amin 255 (effG as integer))) (amax 0 (amin 255 (effB as integer)))
+                )
+            )
 
             -- 2. Detecção de Metal / Cromo (Corona Physical metalnessMode / baseIor >= 3 / Corona Legacy fresnelIor >= 3 / nome)
             local isMetal = false

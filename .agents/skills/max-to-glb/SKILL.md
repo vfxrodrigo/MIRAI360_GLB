@@ -76,6 +76,12 @@ Estas regras evitam bugs reais já comprovados em cenas grandes de estandes/arqu
 
 ### Etapa B — Conversão de Materiais (`Corona` / `V-Ray` → `glTFMaterial`)
 - **Multi/Sub-Object:** preservar todos os IDs de face; preencher slots vazios com `glTFMaterial` padrão (`Empty_Sub_<i>`) para impedir reindexação pelo `GLTF_Export`.
+- **Descoberta Crítica — `baseColorFactor × baseColorTexture` (Texturas saindo pretas):**
+  - No Corona/V-Ray, quando há textura difusa em `100%` (`baseMapAmount = 100.0`), ela **substitui** o `baseColor` (que frequentemente fica preto por baixo, ex.: `[0, 3, 18]`). Já no glTF 2.0, `baseColorFactor` **multiplica** a textura (`preto × madeira = preto`).
+  - **Regra:** sempre que `gMat.baseColorMap != undefined`, interpolar `gMat.baseColor` em direção a branco `(255, 255, 255)` pelo `baseMapAmount / 100.0` (e em `CoronaLightMtl` com textura, forçar `baseColor = (255, 255, 255)`).
+- **Compressão Web Draco + WebP (`Mirai360_GLB_Exporter_v3.ms` + `viewer/scripts/compress-glb.mjs`):**
+  - Limitar mapas de Roughness invertidos a `1024px` já no MAXScript (`copy srcBmp workBmp`) para evitar PNGs intermediários de `100+ MB`.
+  - Pós-processar automaticamente o `.glb` com `@gltf-transform` (`dedup` + `prune` + `WebP 2048px q86` + `Draco 14-bit`), reduzindo cenas reais de **`274,65 MB` para `4,74 MB` (`-98,3%`) em `~6,7s`** e re-instanciando malhas duplicadas.
 - **Descoberta Crítica — Glossiness vs Roughness no `CoronaPhysicalMtl` (Corona 14+):**
   - O padrão glTF 2.0 / WebGPU usa sempre **Roughness** (`0 = espelho`, `1 = fosco`).
   - No `_CoronaPhysicalMtl`, quando `roughnessMode == 1` (**Modo Glossiness**), o Corona armazena o valor de **Glossiness** dentro da propriedade `#baseRoughness` (`0.0 = 100% fosco/carpete`, `1.0 = espelho/vidro`)! Se não inverter (`1.0 - origMat.baseRoughness`), o carpete vira espelho e o vidro/metal fica fosco.

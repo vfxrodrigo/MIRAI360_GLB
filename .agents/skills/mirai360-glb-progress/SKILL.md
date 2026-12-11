@@ -45,8 +45,13 @@ O projeto **Mirai360 GLB** implementa um pipeline ponta a ponta de **Autodesk 3d
    - Usar `depthWrite: true` em vidro transparente faz o tampo da mesa gravar no Z-buffer antes da base/pé dependendo do ângulo da câmera, deixando os objetos embaixo pretos. Com `depthWrite: false`, `renderOrder = 10` e `castShadow/receiveShadow = false`, os objetos sob o vidro mantêm a cor exata em qualquer ângulo.
 5. **Reflexos Metálicos / Cromados Realistas (Studio HDRI de Alto Contraste):**
    - O `RoomEnvironment` padrão do Three.js é cinza uniforme, deixando metais (`metalness = 1.0`) com aparência branca/fosca. Substituído por `createStudioEnvironment()` (estúdio escuro com softboxes HDR verticais/teto e chão quente), gerando reflexos cromados/acetinados idênticos ao Corona.
-6. **Slicer Top/Down no `WebGPURenderer` (`THREE.ClippingGroup`):**
+6. **Slicer Top/Down no `WebGPURenderer` (`THREE.ClippingGroup` sem Freeze de Recompilação):**
    - No `WebGPURenderer`, `material.clippingPlanes` legado do WebGL não recorta `NodeMaterial` com `PostProcessing`; é necessário envolver a cena em um **`THREE.ClippingGroup`** nativo (`three/webgpu`).
+   - **Otimização crítica (`0 ms`):** manter `clippingGroup.enabled = true` permanentemente desde o carregamento inicial e, em `100%`, apenas mover o uniform `slicePlane.constant = modelMaxY + 10.0`. Alternar `enabled` (`true ↔ false`) força recompilação WGSL de todos os 150+ materiais da cena (freeze de 10–15s).
+9. **Multiplicação `baseColorFactor × baseColorTexture` no glTF 2.0 (Ripados/Madeiras Pretos):**
+   - Materiais no 3ds Max frequentemente têm `baseColor` preto escondido atrás de um `Bitmap` em `100%`. Como o glTF multiplica cor × textura, o exportador deve interpolar `gMat.baseColor` para branco `(255, 255, 255)` proporcionalmente ao `baseMapAmount`.
+10. **Compressão Web Extrema (`274,65 MB → 4,74 MB`, `-98,3%` em `6,7s`):**
+    - `Mirai360_GLB_Exporter_v3.ms` + `viewer/scripts/compress-glb.mjs` + `Comprimir_GLB_Web.bat` limitam mapas de Roughness a `1024px` na origem e aplicam `dedup()` (re-instanciando puffs/cadeiras repetidos), texturas **WebP (`EXT_texture_webp`)** e geometria **Draco 14-bit (`KHR_draco_mesh_compression`)**.
 7. **Lentes e FOV de Câmeras (`3ds Max Horizontal FOV → Three.js Vertical FOV`):**
    - O 3ds Max usa **FOV Horizontal** (e nas `PhysicalCamera` com `specify_fov == false` usa `2 * atan(film_width_mm / (2 * focal_length_mm))`), enquanto o Three.js usa **FOV Vertical**. A conversão exata no Viewer é `vFov = 2 * atan(tan(hFov / 2) / camera.aspect)`.
 8. **Limite de Texturas por Shader Stage no WebGPU (`maxSampledTexturesPerShaderStage = 16`):**

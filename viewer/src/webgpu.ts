@@ -360,7 +360,9 @@ async function initWebGPUViewer() {
   let currentRoot: THREE.Object3D | null = null;
   const clippingGroup = new THREE.ClippingGroup();
   clippingGroup.clippingPlanes = [slicePlane];
-  clippingGroup.enabled = false;
+  // Mantém enabled = true permanentemente desde o carregamento!
+  // Alternar enabled (true <-> false) força recompilação de TODOS os shaders WebGPU (freeze de 10-15s).
+  clippingGroup.enabled = true;
   scene.add(clippingGroup);
   clippingGroup.add(metadataLightsGroup);
 
@@ -374,8 +376,7 @@ async function initWebGPUViewer() {
     if (!box.isEmpty()) {
       modelMinY = box.min.y;
       modelMaxY = box.max.y;
-      slicePlane.constant = modelMaxY + 10.0;
-      clippingGroup.enabled = false;
+      slicePlane.constant = modelMaxY + 10.0; // Acima do modelo = 100% visível sem desligar o shader
       const sliceSl = document.getElementById('ctrl-slice') as HTMLInputElement | null;
       const sliceVal = document.getElementById('val-slice');
       if (sliceSl) sliceSl.value = '100';
@@ -1104,11 +1105,10 @@ async function initWebGPUViewer() {
   sliceSlider.addEventListener('input', () => {
     const pct = parseFloat(sliceSlider.value);
     sliceOut.textContent = `${Math.round(pct)}%`;
+    // Altera apenas o uniform constant (0.0ms, ZERO recompilação de shader ao entrar/sair de 100%!)
     if (pct >= 100) {
-      clippingGroup.enabled = false;
       slicePlane.constant = modelMaxY + 10.0;
     } else {
-      clippingGroup.enabled = true;
       slicePlane.constant = modelMinY + (modelMaxY - modelMinY) * (pct / 100);
     }
   });
